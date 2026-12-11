@@ -92,11 +92,10 @@ export function handleFirestoreError(
       emailVerified: auth.currentUser?.emailVerified,
       isAnonymous: auth.currentUser?.isAnonymous,
       tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
+      providerInfo: (auth.currentUser?.providerData ?? []).map((provider) => ({
+        providerId: provider.providerId,
+        email: provider.email,
+      })),
     },
     operationType,
     path,

@@ -12,6 +12,11 @@ import type {
   TopicItem,
   TrickItem,
 } from '../types/content';
+import {
+  asArray,
+  looksLikeHtmlPayload,
+  normalizeTaxonomyPayload,
+} from '../utils/safeArrays';
 
 export interface CachedTaxonomyPayload {
   chapters: ChapterItem[];
@@ -124,11 +129,7 @@ export function readTaxonomyLocalSync(): CachedTaxonomyPayload | null {
   try {
     const raw = localStorage.getItem(TAXONOMY_LS_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as CachedTaxonomyPayload;
-    if (parsed && Array.isArray(parsed.chapters) && Array.isArray(parsed.concepts)) {
-      return parsed;
-    }
-    return null;
+    return normalizeTaxonomyPayload(JSON.parse(raw));
   } catch {
     return null;
   }
@@ -137,29 +138,33 @@ export function readTaxonomyLocalSync(): CachedTaxonomyPayload | null {
 export async function readTaxonomyOffline(): Promise<CachedTaxonomyPayload | null> {
   const syncCached = readTaxonomyLocalSync();
   if (syncCached) return syncCached;
-  return getFromKv<CachedTaxonomyPayload>('taxonomy');
+  const fromIdb = await getFromKv<unknown>('taxonomy');
+  return normalizeTaxonomyPayload(fromIdb);
 }
 
 export async function cacheTaxonomyOffline(tax: CachedTaxonomyPayload): Promise<void> {
+  const normalized = normalizeTaxonomyPayload(tax);
+  if (!normalized) return;
   if (typeof window !== 'undefined') {
     try {
-      localStorage.setItem(TAXONOMY_LS_KEY, JSON.stringify(tax));
+      localStorage.setItem(TAXONOMY_LS_KEY, JSON.stringify(normalized));
     } catch {
       // Ignore storage quota errors
     }
   }
-  await putInKv('taxonomy', tax);
+  await putInKv('taxonomy', normalized);
 }
 
 export async function cacheQuestionsOffline(questions: CanonicalQuestion[]): Promise<void> {
-  if (!questions.length) return;
+  const list = asArray<CanonicalQuestion>(questions);
+  if (!list.length) return;
   const db = await openOfflineDb();
   if (!db) return;
   const currentCount = await getOfflineQuestionCount();
   const slice =
     currentCount >= MAX_CACHED_QUESTIONS
-      ? questions.slice(0, 40)
-      : questions.slice(0, MAX_CACHED_QUESTIONS - currentCount + 40);
+      ? list.slice(0, 40)
+      : list.slice(0, MAX_CACHED_QUESTIONS - currentCount + 40);
   await putManyInStore('questions', slice);
 }
 
@@ -346,10 +351,11 @@ export async function allocateOfflineQuestions(params: OfflineQueryBody): Promis
 }
 
 export async function getOfflineQuestionsByIds(ids: string[]): Promise<CanonicalQuestion[]> {
-  if (!ids.length) return [];
-  const all = await getAllFromStore<CanonicalQuestion>('questions');
+  const safeIds = asArray<string>(ids);
+  if (!safeIds.length) return [];
+  const all = asArray<CanonicalQuestion>(await getAllFromStore<CanonicalQuestion>('questions'));
   const map = new Map(all.map((q) => [q.canonicalId, q]));
-  return ids.map((id) => map.get(id)).filter((q): q is CanonicalQuestion => Boolean(q));
+  return safeIds.map((id) => map.get(id)).filter((q): q is CanonicalQuestion => Boolean(q));
 }
 
 export async function getOfflineKbItems<
@@ -358,7 +364,7 @@ export async function getOfflineKbItems<
   kind: 'formulas' | 'rules' | 'tricks' | 'examples',
   params: { chapterId?: string; conceptId?: string; page?: number; limit?: number },
 ): Promise<{ items: T[]; total: number; page: number; limit: number; totalPages: number }> {
-  const all = await getAllFromStore<T>(kind);
+  const all = asArray<T>(await getAllFromStore<T>(kind));
   let list = all;
   if (params.conceptId) {
     list = list.filter((item) => item.conceptId === params.conceptId);
@@ -386,37 +392,62 @@ export async function syncOfflineStudyPack(limit = 500): Promise<{
     throw new Error('Failed to download offline study pack.');
   }
 
-  if (taxRes.ok) {
-    const taxData = (await taxRes.json()) as CachedTaxonomyPayload;
-    await cacheTaxonomyOffline(taxData);
+  const bundleText = await bundleRes.text();
+  if (!bundleText || looksLikeHtmlPayload(bundleText)) {
+    throw new Error('Offline study pack API is unavailable in this environment.');
   }
 
-  const bundle = (await bundleRes.json()) as {
-    questions: CanonicalQuestion[];
-    formulas: FormulaItem[];
-    rules: RuleItem[];
-    tricks: TrickItem[];
-    examples: SolvedExampleItem[];
-    syncedAt: number;
+  if (taxRes.ok) {
+    try {
+      const taxText = await taxRes.text();
+      if (taxText && !looksLikeHtmlPayload(taxText)) {
+        const normalizedTax = normalizeTaxonomyPayload(JSON.parse(taxText));
+        if (normalizedTax) {
+          await cacheTaxonomyOffline(normalizedTax);
+        }
+      }
+    } catch {
+      // Ignore malformed taxonomy response
+    }
+  }
+
+  let bundle: {
+    questions?: CanonicalQuestion[];
+    formulas?: FormulaItem[];
+    rules?: RuleItem[];
+    tricks?: TrickItem[];
+    examples?: SolvedExampleItem[];
+    syncedAt?: number;
   };
+  try {
+    bundle = JSON.parse(bundleText) as typeof bundle;
+  } catch {
+    throw new Error('Invalid offline study pack payload.');
+  }
+
+  const safeQuestions = asArray<CanonicalQuestion>(bundle?.questions);
+  const safeFormulas = asArray<FormulaItem>(bundle?.formulas);
+  const safeRules = asArray<RuleItem>(bundle?.rules);
+  const safeTricks = asArray<TrickItem>(bundle?.tricks);
+  const safeExamples = asArray<SolvedExampleItem>(bundle?.examples);
 
   await Promise.all([
-    putManyInStore('questions', bundle.questions ?? []),
-    putManyInStore('formulas', bundle.formulas ?? []),
-    putManyInStore('rules', bundle.rules ?? []),
-    putManyInStore('tricks', bundle.tricks ?? []),
-    putManyInStore('examples', bundle.examples ?? []),
+    putManyInStore('questions', safeQuestions),
+    putManyInStore('formulas', safeFormulas),
+    putManyInStore('rules', safeRules),
+    putManyInStore('tricks', safeTricks),
+    putManyInStore('examples', safeExamples),
   ]);
 
   const totalQuestions = await getOfflineQuestionCount();
   const kbCount =
-    (bundle.formulas?.length ?? 0) +
-    (bundle.rules?.length ?? 0) +
-    (bundle.tricks?.length ?? 0) +
-    (bundle.examples?.length ?? 0);
+    safeFormulas.length +
+    safeRules.length +
+    safeTricks.length +
+    safeExamples.length;
 
   await putInKv('offlineBundleMeta', {
-    syncedAt: bundle.syncedAt ?? Date.now(),
+    syncedAt: bundle?.syncedAt ?? Date.now(),
     questionCount: totalQuestions,
     kbCount,
   });

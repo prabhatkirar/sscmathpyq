@@ -35,6 +35,7 @@ import type {
   MockAttempt,
   TaxonomyFacets,
 } from '../types/content';
+import { asArray } from '../utils/safeArrays';
 import { formatDuration } from './DashboardView';
 import { QuestionWorkbench } from './QuestionWorkbench';
 import { RichMathContent } from './RichMathContent';
@@ -133,9 +134,9 @@ export function MockTestEngineView({
         listBookmarks(activeUid),
         getLedgerEntries(activeUid),
       ]);
-      setPastMocks(attempts);
-      setBookmarkedIds(new Set(bookmarks.map((b) => b.canonicalId)));
-      setCachedExcludeIds(ledger.map((l) => l.canonicalId));
+      setPastMocks(asArray<MockAttempt>(attempts));
+      setBookmarkedIds(new Set(asArray<{ canonicalId: string }>(bookmarks).map((b) => b.canonicalId)));
+      setCachedExcludeIds(asArray<{ canonicalId: string }>(ledger).map((l) => l.canonicalId));
     } catch (err) {
       console.error('Failed to load mock history:', err);
     }
@@ -146,7 +147,7 @@ export function MockTestEngineView({
   }, [refreshMocksAndBookmarks]);
 
   const inProgressMock = useMemo(
-    () => pastMocks.find((m) => m.status === 'IN_PROGRESS') ?? null,
+    () => (pastMocks ?? []).find((m) => m.status === 'IN_PROGRESS') ?? null,
     [pastMocks],
   );
 
@@ -304,7 +305,7 @@ export function MockTestEngineView({
     setLoading(true);
     setError(null);
     try {
-      const excludeIds = cachedExcludeIds ?? (await getLedgerEntries(activeUid)).map((l) => l.canonicalId);
+      const excludeIds = cachedExcludeIds ?? asArray<{ canonicalId: string }>(await getLedgerEntries(activeUid)).map((l) => l.canonicalId);
 
       const res = await apiFetch<{
         allocated: CanonicalQuestion[];
@@ -322,23 +323,27 @@ export function MockTestEngineView({
         }),
       });
 
-      if (res.allocated.length === 0) {
+      const allocatedCandidates = asArray<CanonicalQuestion>(res?.allocated);
+      if (allocatedCandidates.length === 0) {
+        const poolCount = res?.totalMatchingPoolCount ?? 0;
         setError(
-          res.totalMatchingPoolCount === 0
+          poolCount === 0
             ? `No verified questions available for ${selectedExam} (${selectedTier}).`
-            : `All ${res.totalMatchingPoolCount} questions for ${selectedExam} (${selectedTier}) have been completed.`,
+            : `All ${poolCount} questions for ${selectedExam} (${selectedTier}) have been completed.`,
         );
         return;
       }
 
       const newMockId = `mock-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const reserved = await reserveQuestionsAtomically({
-        uid: activeUid,
-        sessionId: newMockId,
-        mode: 'MOCK',
-        candidates: res.allocated,
-        targetCount: questionCount,
-      });
+      const reserved = asArray<CanonicalQuestion>(
+        await reserveQuestionsAtomically({
+          uid: activeUid,
+          sessionId: newMockId,
+          mode: 'MOCK',
+          candidates: allocatedCandidates,
+          targetCount: questionCount,
+        }),
+      );
 
       if (reserved.length === 0) {
         setError('Questions were already allocated. Please try again.');
@@ -415,10 +420,11 @@ export function MockTestEngineView({
     try {
       const res = await apiFetch<{ items: CanonicalQuestion[] }>('/api/content/questions/by-ids', {
         method: 'POST',
-        body: JSON.stringify({ ids: attempt.questionIds }),
+        body: JSON.stringify({ ids: asArray<string>(attempt.questionIds) }),
       });
 
-      if (res.items.length === 0) {
+      const items = asArray<CanonicalQuestion>(res?.items);
+      if (items.length === 0) {
         setError('Could not restore questions for this mock test. Please start a new mock test.');
         return;
       }
@@ -426,7 +432,7 @@ export function MockTestEngineView({
       submitLockRef.current = false;
       submittedMockIdsRef.current.delete(attempt.mockId);
       timerAutoSubmittedRef.current.delete(attempt.mockId);
-      const resumeIdx = Math.min(attempt.currentIndex ?? 0, Math.max(0, res.items.length - 1));
+      const resumeIdx = Math.min(attempt.currentIndex ?? 0, Math.max(0, items.length - 1));
       setActiveMeta({
         examName: attempt.examName,
         targetCycle: attempt.targetCycle,
@@ -435,12 +441,12 @@ export function MockTestEngineView({
         compositionSummary: attempt.compositionSummary,
         timeLimitSeconds: attempt.timeLimitSeconds,
       });
-      setQuestions(res.items);
+      setQuestions(items);
       setActiveMockId(attempt.mockId);
       setCurrentIdx(resumeIdx);
       setResponses(attempt.responses ?? {});
       setQuestionStatuses(attempt.questionStatuses ?? {});
-      setMarkedForReview(attempt.markedForReview ?? []);
+      setMarkedForReview(asArray<string>(attempt.markedForReview));
       setRemainingSeconds(Math.max(10, attempt.remainingSeconds));
       setSubmittedResult(null);
       setConfirmSubmit(false);
@@ -450,9 +456,9 @@ export function MockTestEngineView({
         tab: 'mock',
         sessionId: attempt.mockId,
         title: attempt.label,
-        subtitle: `${Object.keys(attempt.responses ?? {}).length}/${res.items.length} Answered`,
+        subtitle: `${Object.keys(attempt.responses ?? {}).length}/${items.length} Answered`,
         currentIndex: resumeIdx,
-        totalCount: res.items.length,
+        totalCount: items.length,
       }).catch(() => {});
     } catch (err) {
       setError(getReadableErrorMessage(err, 'Failed to resume mock test.'));
@@ -631,7 +637,7 @@ export function MockTestEngineView({
 
         <div className="space-y-4">
           <div className="flex flex-wrap gap-2">
-            {questions.map((q, idx) => {
+            {(questions ?? []).map((q, idx) => {
               const ans = responses[q.canonicalId];
               let cls = 'clay-btn-soft';
               if (idx === reviewQuestionIdx) cls = 'clay-chip-active rounded-xl';
@@ -791,7 +797,7 @@ export function MockTestEngineView({
                   Question {currentIdx + 1} / {questions.length}
                 </div>
                 <div className="font-semibold">
-                  {q.examMetadata.examName} {q.examMetadata.examYear ?? ''} · {q.chapterNameEn ?? q.chapterNameHi ?? 'Mathematics'}
+                  {q.examMetadata?.examName ?? 'SSC'} {q.examMetadata?.examYear ?? ''} · {q.chapterNameEn ?? q.chapterNameHi ?? 'Mathematics'}
                 </div>
               </div>
 
@@ -910,7 +916,7 @@ export function MockTestEngineView({
             </div>
 
             <div className="grid grid-cols-5 sm:grid-cols-7 lg:grid-cols-5 gap-2 max-h-72 overflow-y-auto p-1">
-              {questions.map((item, idx) => {
+              {(questions ?? []).map((item, idx) => {
                 const st = questionStatuses[item.canonicalId] ?? 'not_visited';
                 let cls = 'clay-btn-soft';
                 if (st === 'answered') cls = 'rounded-xl bg-emerald-600 text-white font-bold';
@@ -1055,11 +1061,11 @@ export function MockTestEngineView({
             <h2 className="text-base font-extrabold text-[var(--text-primary)]">Previous Mock Tests</h2>
           </div>
 
-          {pastMocks.length === 0 ? (
+          {(pastMocks ?? []).length === 0 ? (
             <p className="text-sm text-[var(--text-muted)]">No mock tests attempted yet.</p>
           ) : (
             <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
-              {pastMocks.map((m) => (
+              {(pastMocks ?? []).map((m) => (
                 <div key={m.mockId} className="clay-inset p-3.5 flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="text-xs font-bold text-[var(--text-primary)] truncate">{m.label}</div>

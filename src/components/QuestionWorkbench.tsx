@@ -18,7 +18,15 @@ import {
 import { getReadableErrorMessage } from '../lib/firebase';
 import { apiFetch } from '../services/apiClient';
 import { isVerifiedAnswerStatus } from '../services/studentDataService';
-import type { AskAiAction, AskAiResponse, CanonicalQuestion } from '../types/content';
+import type {
+  AskAiAction,
+  AskAiResponse,
+  CanonicalQuestion,
+  FormulaItem,
+  RuleItem,
+  TrickItem,
+} from '../types/content';
+import { asArray } from '../utils/safeArrays';
 import { buildShareUrl, copyLinkToClipboard } from '../utils/shareLink';
 import { RichMathContent } from './RichMathContent';
 
@@ -148,9 +156,10 @@ export function QuestionWorkbench({
 
   const chapterTitle = question.chapterNameEn ?? question.chapterNameHi ?? 'Mathematics';
   const conceptTitle = question.conceptNameEn ?? question.conceptNameHi;
-  const matchedTricks = question.relatedTricks ?? [];
-  const matchedFormulas = question.relatedFormulas ?? [];
-  const matchedRules = question.relatedRules ?? [];
+  const matchedTricks = asArray<TrickItem>(question.relatedTricks);
+  const matchedFormulas = asArray<FormulaItem>(question.relatedFormulas);
+  const matchedRules = asArray<RuleItem>(question.relatedRules);
+  const aiKbReferences = asArray<AskAiResponse['kbReferencesUsed'][number]>(aiResult?.kbReferencesUsed);
 
   return (
     <div key={question.canonicalId} className="clay-card p-4 sm:p-6 lg:p-8 space-y-5 sm:space-y-6 animate-question-enter">
@@ -162,14 +171,14 @@ export function QuestionWorkbench({
               Question {index + 1} / {total}
             </span>
             <span aria-hidden="true">·</span>
-            <span className="font-bold text-[var(--deep-rose)]">{question.examMetadata.examName}</span>
-            {question.examMetadata.examYear !== null && (
+            <span className="font-bold text-[var(--deep-rose)]">{question.examMetadata?.examName ?? 'SSC'}</span>
+            {question.examMetadata?.examYear != null && (
               <>
                 <span aria-hidden="true">·</span>
                 <span>{question.examMetadata.examYear}</span>
               </>
             )}
-            {question.examMetadata.tier && (
+            {question.examMetadata?.tier && (
               <>
                 <span aria-hidden="true">·</span>
                 <span>{question.examMetadata.tier}</span>
@@ -440,13 +449,13 @@ export function QuestionWorkbench({
                 text={aiResult.explanation}
                 className="text-sm font-medium text-[var(--text-primary)] leading-relaxed"
               />
-              {aiResult.kbReferencesUsed.length > 0 && (
+              {aiKbReferences.length > 0 && (
                 <div className="pt-3 border-t border-[var(--border-glow)] space-y-1.5">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
                     <BookOpen className="w-3.5 h-3.5 text-[var(--accent-indigo)]" />
                     <span>Referenced Formulas &amp; Rules</span>
                   </div>
-                  {aiResult.kbReferencesUsed.map((ref) => (
+                  {(aiKbReferences ?? []).map((ref) => (
                     <div key={ref.id} className="text-xs text-[var(--text-muted)]">
                       <RichMathContent text={ref.snippet} />
                     </div>

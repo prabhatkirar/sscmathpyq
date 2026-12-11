@@ -18,6 +18,7 @@ import type {
   SolvedExampleItem,
   TrickItem,
 } from '../types/content';
+import { asArray } from '../utils/safeArrays';
 import { buildShareUrl, copyLinkToClipboard } from '../utils/shareLink';
 import { RichMathContent } from './RichMathContent';
 
@@ -42,20 +43,27 @@ export function ConceptsView({
   onSelectConcept,
   onStartPracticeConcepts,
 }: ConceptsViewProps) {
+  const safeChapters = useMemo(() => asArray<ChapterItem>(chapters), [chapters]);
+  const safeConcepts = useMemo(() => asArray<ConceptItem>(concepts), [concepts]);
+  const safeCompletedConceptIds = useMemo(
+    () => asArray<string>(completedConceptIds),
+    [completedConceptIds],
+  );
+
   const defaultConcept = useMemo(() => {
     if (initialConceptId) {
-      const exact = concepts.find((c) => c.conceptId === initialConceptId);
+      const exact = safeConcepts.find((c) => c.conceptId === initialConceptId);
       if (exact) return exact;
     }
     if (initialChapterId) {
-      const inChapter = concepts.find((c) => c.chapterId === initialChapterId);
+      const inChapter = safeConcepts.find((c) => c.chapterId === initialChapterId);
       if (inChapter) return inChapter;
     }
-    return concepts[0] ?? null;
-  }, [concepts, initialChapterId, initialConceptId]);
+    return safeConcepts[0] ?? null;
+  }, [safeConcepts, initialChapterId, initialConceptId]);
 
   const [selectedChapterId, setSelectedChapterId] = useState<string>(
-    defaultConcept?.chapterId ?? chapters[0]?.chapterId ?? '',
+    defaultConcept?.chapterId ?? safeChapters[0]?.chapterId ?? '',
   );
   const [selectedConceptId, setSelectedConceptId] = useState<string>(
     defaultConcept?.conceptId ?? '',
@@ -73,30 +81,33 @@ export function ConceptsView({
 
   useEffect(() => {
     if (initialConceptId) {
-      const found = concepts.find((c) => c.conceptId === initialConceptId);
+      const found = safeConcepts.find((c) => c.conceptId === initialConceptId);
       if (found) {
         setSelectedChapterId(found.chapterId);
         setSelectedConceptId(found.conceptId);
         return;
       }
     }
-    if (initialChapterId && chapters.some((ch) => ch.chapterId === initialChapterId)) {
+    if (initialChapterId && safeChapters.some((ch) => ch.chapterId === initialChapterId)) {
       setSelectedChapterId(initialChapterId);
-      const first = concepts.find((c) => c.chapterId === initialChapterId);
+      const first = safeConcepts.find((c) => c.chapterId === initialChapterId);
       if (first) setSelectedConceptId(first.conceptId);
     }
-  }, [initialChapterId, initialConceptId, chapters, concepts]);
+  }, [initialChapterId, initialConceptId, safeChapters, safeConcepts]);
 
-  const completedSet = useMemo(() => new Set(completedConceptIds), [completedConceptIds]);
-  const chapterMap = useMemo(() => new Map(chapters.map((ch) => [ch.chapterId, ch])), [chapters]);
+  const completedSet = useMemo(() => new Set(safeCompletedConceptIds), [safeCompletedConceptIds]);
+  const chapterMap = useMemo(
+    () => new Map(safeChapters.map((ch) => [ch.chapterId, ch])),
+    [safeChapters],
+  );
 
   const visibleConcepts = useMemo(() => {
     let list = selectedChapterId
-      ? concepts.filter((c) => c.chapterId === selectedChapterId)
-      : concepts;
+      ? safeConcepts.filter((c) => c.chapterId === selectedChapterId)
+      : safeConcepts;
     if (searchTerm.trim()) {
       const q = searchTerm.trim().toLowerCase();
-      list = concepts.filter(
+      list = safeConcepts.filter(
         (c) =>
           c.name.toLowerCase().includes(q) ||
           (c.nameHi ?? '').toLowerCase().includes(q) ||
@@ -104,11 +115,11 @@ export function ConceptsView({
       );
     }
     return list;
-  }, [concepts, selectedChapterId, searchTerm, chapterMap]);
+  }, [safeConcepts, selectedChapterId, searchTerm, chapterMap]);
 
   const activeConcept = useMemo(
-    () => concepts.find((c) => c.conceptId === selectedConceptId) ?? visibleConcepts[0] ?? null,
-    [concepts, selectedConceptId, visibleConcepts],
+    () => safeConcepts.find((c) => c.conceptId === selectedConceptId) ?? visibleConcepts[0] ?? null,
+    [safeConcepts, selectedConceptId, visibleConcepts],
   );
 
   const activeChapter = activeConcept
@@ -132,14 +143,18 @@ export function ConceptsView({
     ])
       .then(async ([fRes, rRes, tRes, eRes]) => {
         if (!active) return;
+        const directFormulas = asArray<FormulaItem>(fRes?.items);
+        const directRules = asArray<RuleItem>(rRes?.items);
+        const directTricks = asArray<TrickItem>(tRes?.items);
+        const directExamples = asArray<SolvedExampleItem>(eRes?.items);
         const totalDirect =
-          fRes.items.length + rRes.items.length + tRes.items.length + eRes.items.length;
+          directFormulas.length + directRules.length + directTricks.length + directExamples.length;
 
         if (totalDirect > 0) {
-          setFormulas(fRes.items);
-          setRules(rRes.items);
-          setTricks(tRes.items);
-          setExamples(eRes.items);
+          setFormulas(directFormulas);
+          setRules(directRules);
+          setTricks(directTricks);
+          setExamples(directExamples);
           return;
         }
 
@@ -150,13 +165,17 @@ export function ConceptsView({
           cachedApiGet<{ items: SolvedExampleItem[] }>(`/api/content/examples?chapterId=${chId}&limit=12`),
         ]);
         if (!active) return;
+        const chFormulas = asArray<FormulaItem>(cf?.items);
+        const chRules = asArray<RuleItem>(cr?.items);
+        const chTricks = asArray<TrickItem>(ct?.items);
+        const chExamples = asArray<SolvedExampleItem>(ce?.items);
         setIsChapterFallback(
-          cf.items.length + cr.items.length + ct.items.length + ce.items.length > 0,
+          chFormulas.length + chRules.length + chTricks.length + chExamples.length > 0,
         );
-        setFormulas(cf.items);
-        setRules(cr.items);
-        setTricks(ct.items);
-        setExamples(ce.items);
+        setFormulas(chFormulas);
+        setRules(chRules);
+        setTricks(chTricks);
+        setExamples(chExamples);
       })
       .catch(() => {
         if (!active) return;
@@ -177,7 +196,7 @@ export function ConceptsView({
   const handleChooseChapter = (chId: string) => {
     setSelectedChapterId(chId);
     setSearchTerm('');
-    const first = concepts.find((c) => c.chapterId === chId);
+    const first = safeConcepts.find((c) => c.chapterId === chId);
     if (first) {
       setSelectedConceptId(first.conceptId);
       const ch = chapterMap.get(chId);
@@ -223,7 +242,7 @@ export function ConceptsView({
           </div>
           <h1 className="text-xl font-extrabold text-[var(--text-primary)]">Concepts</h1>
           <p className="text-xs sm:text-sm text-[var(--text-muted)]">
-            {chapters.length} Chapters · {concepts.length} Concepts · Pure Hindi Formulas, Rules, Tricks &amp; Solved Examples
+            {safeChapters.length} Chapters · {safeConcepts.length} Concepts · Pure Hindi Formulas, Rules, Tricks &amp; Solved Examples
           </p>
         </div>
 
@@ -251,32 +270,40 @@ export function ConceptsView({
               aria-label="Select Chapter"
               className="clay-inset w-full min-h-[44px] px-3.5 py-2.5 text-xs sm:text-sm font-bold text-[var(--text-primary)] focus:outline-none"
             >
-              {chapters.map((ch) => (
-                <option key={ch.chapterId} value={ch.chapterId}>
-                  {ch.nameEn}
-                </option>
-              ))}
+              {safeChapters.length === 0 ? (
+                <option value="">No chapters available</option>
+              ) : (
+                (safeChapters ?? []).map((ch) => (
+                  <option key={ch.chapterId} value={ch.chapterId}>
+                    {ch.nameEn}
+                  </option>
+                ))
+              )}
             </select>
           </div>
 
           <div className="space-y-1">
             <label className="text-xs font-bold text-[var(--text-muted)]">
-              Concept ({visibleConcepts.length})
+              Concept ({(visibleConcepts ?? []).length})
             </label>
             <select
               value={activeConcept?.conceptId ?? ''}
               onChange={(e) => {
-                const found = concepts.find((c) => c.conceptId === e.target.value);
+                const found = safeConcepts.find((c) => c.conceptId === e.target.value);
                 if (found) handleChooseConcept(found);
               }}
               aria-label="Select Concept"
               className="clay-inset w-full min-h-[44px] px-3.5 py-2.5 text-xs sm:text-sm font-bold text-[var(--text-primary)] focus:outline-none"
             >
-              {visibleConcepts.map((c) => (
-                <option key={c.conceptId} value={c.conceptId}>
-                  {c.name} ({c.readyPyqCount ?? 0} PYQs)
-                </option>
-              ))}
+              {(visibleConcepts ?? []).length === 0 ? (
+                <option value="">No concepts available</option>
+              ) : (
+                (visibleConcepts ?? []).map((c) => (
+                  <option key={c.conceptId} value={c.conceptId}>
+                    {c.name} ({c.readyPyqCount ?? 0} PYQs)
+                  </option>
+                ))
+              )}
             </select>
           </div>
         </div>
@@ -294,24 +321,28 @@ export function ConceptsView({
               aria-label="Filter by Chapter"
               className="clay-inset w-full px-3.5 py-2.5 text-xs font-bold text-[var(--text-primary)] focus:outline-none"
             >
-              {chapters.map((ch) => (
-                <option key={ch.chapterId} value={ch.chapterId}>
-                  {ch.nameEn} ({ch.readyPyqCount ?? 0})
-                </option>
-              ))}
+              {safeChapters.length === 0 ? (
+                <option value="">No chapters available</option>
+              ) : (
+                (safeChapters ?? []).map((ch) => (
+                  <option key={ch.chapterId} value={ch.chapterId}>
+                    {ch.nameEn} ({ch.readyPyqCount ?? 0})
+                  </option>
+                ))
+              )}
             </select>
           </div>
 
           <div className="flex items-center justify-between text-xs font-bold text-[var(--text-muted)]">
             <span>{searchTerm.trim() ? 'Matching Concepts' : 'Chapter Concepts'}</span>
-            <span className="font-mono tabular-nums">{visibleConcepts.length}</span>
+            <span className="font-mono tabular-nums">{(visibleConcepts ?? []).length}</span>
           </div>
 
           <div className="space-y-1.5 overflow-y-auto pr-1 flex-1">
-            {visibleConcepts.length === 0 ? (
+            {(visibleConcepts ?? []).length === 0 ? (
               <p className="text-xs text-[var(--text-muted)] py-4 text-center">No concepts matched.</p>
             ) : (
-              visibleConcepts.map((con) => {
+              (visibleConcepts ?? []).map((con) => {
                 const isSelected = activeConcept?.conceptId === con.conceptId;
                 const isMastered = completedSet.has(con.conceptId);
                 return (
@@ -443,14 +474,14 @@ export function ConceptsView({
                 </div>
               ) : (
                 <div className="space-y-5">
-                  {showFormulas && formulas.length > 0 && (
+                  {showFormulas && (formulas ?? []).length > 0 && (
                     <div className="clay-card p-5 sm:p-6 space-y-3">
                       <div className="flex items-center gap-2 text-sm font-extrabold text-[var(--text-primary)]">
                         <FileText className="w-4 h-4 text-[var(--accent-indigo)]" />
-                        <span>Key Formulas ({formulas.length})</span>
+                        <span>Key Formulas ({(formulas ?? []).length})</span>
                       </div>
                       <div className="stagger-grid grid grid-cols-1 md:grid-cols-2 gap-3">
-                        {formulas.map((f) => (
+                        {(formulas ?? []).map((f) => (
                           <div key={f.formulaId} className="clay-inset p-4">
                             <RichMathContent
                               text={f.formulaText}
@@ -462,14 +493,14 @@ export function ConceptsView({
                     </div>
                   )}
 
-                  {showRules && rules.length > 0 && (
+                  {showRules && (rules ?? []).length > 0 && (
                     <div className="clay-card p-5 sm:p-6 space-y-3">
                       <div className="flex items-center gap-2 text-sm font-extrabold text-[var(--text-primary)]">
                         <BookOpen className="w-4 h-4 text-[var(--accent-indigo)]" />
-                        <span>Rules &amp; Theorems ({rules.length})</span>
+                        <span>Rules &amp; Theorems ({(rules ?? []).length})</span>
                       </div>
                       <div className="space-y-3">
-                        {rules.map((r) => (
+                        {(rules ?? []).map((r) => (
                           <div key={r.ruleId} className="clay-inset p-4">
                             <RichMathContent
                               text={r.ruleText}
@@ -481,14 +512,14 @@ export function ConceptsView({
                     </div>
                   )}
 
-                  {showTricks && tricks.length > 0 && (
+                  {showTricks && (tricks ?? []).length > 0 && (
                     <div className="clay-card p-5 sm:p-6 space-y-3">
                       <div className="flex items-center gap-2 text-sm font-extrabold text-[var(--text-primary)]">
                         <Sparkles className="w-4 h-4 text-[var(--accent-amber)]" />
-                        <span>Short Tricks ({tricks.length})</span>
+                        <span>Short Tricks ({(tricks ?? []).length})</span>
                       </div>
                       <div className="space-y-3">
-                        {tricks.map((t) => (
+                        {(tricks ?? []).map((t) => (
                           <div key={t.trickId} className="clay-inset p-4">
                             <RichMathContent
                               text={t.trickText}
@@ -500,14 +531,14 @@ export function ConceptsView({
                     </div>
                   )}
 
-                  {showExamples && examples.length > 0 && (
+                  {showExamples && (examples ?? []).length > 0 && (
                     <div className="clay-card p-5 sm:p-6 space-y-3">
                       <div className="flex items-center gap-2 text-sm font-extrabold text-[var(--text-primary)]">
                         <Lightbulb className="w-4 h-4 text-[var(--accent-amber)]" />
-                        <span>Solved Examples ({examples.length})</span>
+                        <span>Solved Examples ({(examples ?? []).length})</span>
                       </div>
                       <div className="space-y-3">
-                        {examples.map((ex) => (
+                        {(examples ?? []).map((ex) => (
                           <div key={ex.exampleId} className="clay-inset p-4">
                             <RichMathContent
                               text={ex.exampleText}
@@ -519,10 +550,10 @@ export function ConceptsView({
                     </div>
                   )}
 
-                  {formulas.length === 0 &&
-                    rules.length === 0 &&
-                    tricks.length === 0 &&
-                    examples.length === 0 &&
+                  {(formulas ?? []).length === 0 &&
+                    (rules ?? []).length === 0 &&
+                    (tricks ?? []).length === 0 &&
+                    (examples ?? []).length === 0 &&
                     !activeConcept.summaryHi && (
                       <div className="clay-card p-8 text-center text-sm text-[var(--text-muted)]">
                         No study notes available for this concept yet.

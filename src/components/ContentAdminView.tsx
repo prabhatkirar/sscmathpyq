@@ -16,6 +16,7 @@ import type {
   ContentReviewOverride,
   TaxonomyFacets,
 } from '../types/content';
+import { asArray } from '../utils/safeArrays';
 import { RichMathContent } from './RichMathContent';
 
 interface AdminOverviewResponse {
@@ -80,7 +81,7 @@ export function ContentAdminView() {
         listContentReviews(),
       ]);
       setOverview(ov);
-      setReviews(revList);
+      setReviews(asArray<ContentReviewOverride>(revList));
     } catch (err) {
       setError(getReadableErrorMessage(err, 'Failed to load admin overview.'));
     } finally {
@@ -101,8 +102,8 @@ export function ContentAdminView() {
         items: CanonicalQuestion[];
         totalPages: number;
       }>(`/api/content/questions?${qs.toString()}`);
-      setReviewQuestions(res.items);
-      setReviewTotalPages(res.totalPages);
+      setReviewQuestions(asArray<CanonicalQuestion>(res?.items));
+      setReviewTotalPages(typeof res?.totalPages === 'number' && res.totalPages > 0 ? res.totalPages : 1);
     } catch (err) {
       setError(getReadableErrorMessage(err, 'Failed to load review queue.'));
     }
@@ -118,7 +119,7 @@ export function ContentAdminView() {
     }
   }, [tab, loadReviewQueue]);
 
-  const reviewMap = useMemo(() => new Map(reviews.map((r) => [r.canonicalId, r])), [reviews]);
+  const reviewMap = useMemo(() => new Map(asArray<ContentReviewOverride>(reviews).map((r) => [r.canonicalId, r])), [reviews]);
 
   const handleSaveReview = async (canonicalId: string) => {
     if (!user) return;
@@ -133,7 +134,7 @@ export function ContentAdminView() {
         notes,
       });
       const updated = await listContentReviews();
-      setReviews(updated);
+      setReviews(asArray<ContentReviewOverride>(updated));
       setEditingId(null);
       setNotes('');
     } catch (err) {
@@ -152,15 +153,15 @@ export function ContentAdminView() {
       const payload = await apiFetch<SeedTaxonomyPayload>('/api/admin/seed-taxonomy');
       const writes: Array<{ col: string; id: string; data: Record<string, unknown> }> = [];
 
-      for (const s of payload.subjects) writes.push({ col: 'subjects', id: sanitizeDocId(s.subjectId), data: s });
-      for (const c of payload.chapters) writes.push({ col: 'chapters', id: sanitizeDocId(c.chapterId), data: c });
-      for (const t of payload.topics) writes.push({ col: 'topics', id: sanitizeDocId(t.topicId), data: t });
-      for (const st of payload.subtopics) writes.push({ col: 'subtopics', id: sanitizeDocId(st.subtopicId), data: st });
-      for (const con of payload.concepts) writes.push({ col: 'concepts', id: sanitizeDocId(con.conceptId), data: con });
-      for (const src of payload.question_sources) writes.push({ col: 'question_sources', id: sanitizeDocId(src.fileId), data: src });
-      for (const em of payload.exam_metadata) writes.push({ col: 'exam_metadata', id: sanitizeDocId(em.metaId), data: em });
-      for (const cm of payload.content_manifest) writes.push({ col: 'content_manifest', id: sanitizeDocId(cm.manifestId), data: cm });
-      for (const tr of payload.tricks) writes.push({ col: 'tricks', id: sanitizeDocId(tr.trickId), data: tr });
+      for (const s of asArray<SeedTaxonomyPayload['subjects'][number]>(payload?.subjects)) writes.push({ col: 'subjects', id: sanitizeDocId(s.subjectId), data: s });
+      for (const c of asArray<SeedTaxonomyPayload['chapters'][number]>(payload?.chapters)) writes.push({ col: 'chapters', id: sanitizeDocId(c.chapterId), data: c });
+      for (const t of asArray<SeedTaxonomyPayload['topics'][number]>(payload?.topics)) writes.push({ col: 'topics', id: sanitizeDocId(t.topicId), data: t });
+      for (const st of asArray<SeedTaxonomyPayload['subtopics'][number]>(payload?.subtopics)) writes.push({ col: 'subtopics', id: sanitizeDocId(st.subtopicId), data: st });
+      for (const con of asArray<SeedTaxonomyPayload['concepts'][number]>(payload?.concepts)) writes.push({ col: 'concepts', id: sanitizeDocId(con.conceptId), data: con });
+      for (const src of asArray<SeedTaxonomyPayload['question_sources'][number]>(payload?.question_sources)) writes.push({ col: 'question_sources', id: sanitizeDocId(src.fileId), data: src });
+      for (const em of asArray<SeedTaxonomyPayload['exam_metadata'][number]>(payload?.exam_metadata)) writes.push({ col: 'exam_metadata', id: sanitizeDocId(em.metaId), data: em });
+      for (const cm of asArray<SeedTaxonomyPayload['content_manifest'][number]>(payload?.content_manifest)) writes.push({ col: 'content_manifest', id: sanitizeDocId(cm.manifestId), data: cm });
+      for (const tr of asArray<SeedTaxonomyPayload['tricks'][number]>(payload?.tricks)) writes.push({ col: 'tricks', id: sanitizeDocId(tr.trickId), data: tr });
 
       const CHUNK_SIZE = 400;
       for (let i = 0; i < writes.length; i += CHUNK_SIZE) {
@@ -261,23 +262,23 @@ export function ContentAdminView() {
             <div className="clay-card-sm p-5">
               <div className="text-xs font-semibold text-[var(--text-muted)]">Unique Ready PYQs</div>
               <div className="text-2xl font-extrabold tabular-nums">
-                {overview.facets.counts.readyQuestions.toLocaleString()}
+                {(overview.facets?.counts?.readyQuestions ?? 0).toLocaleString()}
               </div>
             </div>
             <div className="clay-card-sm p-5">
               <div className="text-xs font-semibold text-[var(--text-muted)]">Duplicates Collapsed</div>
               <div className="text-2xl font-extrabold tabular-nums">
-                {String(overview.manifests.duplicateSummary?.duplicatesCollapsed ?? 0)}
+                {String(overview.manifests?.duplicateSummary?.duplicatesCollapsed ?? 0)}
               </div>
             </div>
             <div className="clay-card-sm p-5">
               <div className="text-xs font-semibold text-[var(--text-muted)]">Missing Answers</div>
-              <div className="text-2xl font-extrabold tabular-nums">{overview.qualityBreakdown.missingAnswers}</div>
+              <div className="text-2xl font-extrabold tabular-nums">{overview.qualityBreakdown?.missingAnswers ?? 0}</div>
             </div>
             <div className="clay-card-sm p-5">
               <div className="text-xs font-semibold text-[var(--text-muted)]">Missing Solutions</div>
               <div className="text-2xl font-extrabold tabular-nums">
-                {overview.qualityBreakdown.missingSolutions.toLocaleString()}
+                {(overview.qualityBreakdown?.missingSolutions ?? 0).toLocaleString()}
               </div>
             </div>
           </div>
@@ -288,10 +289,10 @@ export function ContentAdminView() {
               <span>Knowledge Base Counts</span>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-semibold">
-              <div className="clay-inset p-3.5">Chapters: <strong>{overview.facets.counts.chapters}</strong></div>
-              <div className="clay-inset p-3.5">Concepts: <strong>{overview.facets.counts.concepts}</strong></div>
-              <div className="clay-inset p-3.5">Formulas: <strong>{overview.facets.counts.formulas}</strong></div>
-              <div className="clay-inset p-3.5">Short Tricks: <strong>{overview.facets.counts.tricks}</strong></div>
+              <div className="clay-inset p-3.5">Chapters: <strong>{overview.facets?.counts?.chapters ?? 0}</strong></div>
+              <div className="clay-inset p-3.5">Concepts: <strong>{overview.facets?.counts?.concepts ?? 0}</strong></div>
+              <div className="clay-inset p-3.5">Formulas: <strong>{overview.facets?.counts?.formulas ?? 0}</strong></div>
+              <div className="clay-inset p-3.5">Short Tricks: <strong>{overview.facets?.counts?.tricks ?? 0}</strong></div>
             </div>
           </div>
         </div>
@@ -330,15 +331,20 @@ export function ContentAdminView() {
           </div>
 
           <div className="space-y-3">
-            {reviewQuestions.map((q) => {
-              const existingReview = reviewMap.get(q.canonicalId);
-              const isEditing = editingId === q.canonicalId;
-              return (
-                <div key={q.canonicalId} className="clay-card p-5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="font-mono font-bold text-[var(--deep-rose)]">
-                      {q.examMetadata.examName} {q.examMetadata.examYear ?? ''} ({q.examMetadata.tier ?? ''})
-                    </div>
+            {(reviewQuestions ?? []).length === 0 ? (
+              <div className="clay-card p-6 text-center text-xs font-semibold text-[var(--text-muted)]">
+                No review queue questions matched your filter.
+              </div>
+            ) : (
+              (reviewQuestions ?? []).map((q) => {
+                const existingReview = reviewMap.get(q.canonicalId);
+                const isEditing = editingId === q.canonicalId;
+                return (
+                  <div key={q.canonicalId} className="clay-card p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="font-mono font-bold text-[var(--deep-rose)]">
+                        {q.examMetadata?.examName ?? 'SSC'} {q.examMetadata?.examYear ?? ''} ({q.examMetadata?.tier ?? ''})
+                      </div>
                     <button
                       type="button"
                       onClick={() => {
@@ -391,7 +397,8 @@ export function ContentAdminView() {
                   )}
                 </div>
               );
-            })}
+            })
+            )}
           </div>
         </div>
       )}

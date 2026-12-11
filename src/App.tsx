@@ -34,13 +34,17 @@ import {
 import { getUserProgress, saveLastActivity } from './services/studentDataService';
 import type {
   CanonicalQuestion,
+  ChapterItem,
+  ConceptItem,
   MockAttempt,
   NavTab,
   PracticeSession,
   Rapid10Session,
+  TopicItem,
   UserProgress,
 } from './types/content';
 import { buildShareUrl, copyLinkToClipboard, parseShareUrl, type ShareableTab } from './utils/shareLink';
+import { asArray, normalizeTaxonomyFacets, normalizeTaxonomyPayload } from './utils/safeArrays';
 import { ClayToggle } from './components/RichMathContent';
 import { DashboardView } from './components/DashboardView';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -169,6 +173,32 @@ function WorkspaceShell() {
     }
   }, [activeUid]);
 
+  const loadTaxonomyData = useCallback(async () => {
+    setLoadingData((prev) => (taxonomy ? prev : true));
+    setLoadError(null);
+    try {
+      const rawTax = await apiFetch<unknown>('/api/content/taxonomy');
+      const normalized = normalizeTaxonomyPayload(rawTax);
+      if (!normalized) {
+        throw new Error('Study catalog data is temporarily unavailable.');
+      }
+      setTaxonomy(normalized);
+      setLoadError(null);
+      void cacheTaxonomyOffline(normalized);
+    } catch (err) {
+      const fallback = await readTaxonomyOffline();
+      if (fallback) {
+        setTaxonomy(fallback);
+        setLoadError(null);
+      } else {
+        setLoadError(getReadableErrorMessage(err, 'Failed to load mathematics content.'));
+      }
+    } finally {
+      setLoadingData(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Fast non-blocking taxonomy boot: hydrate from local cache immediately and refresh from network
   useEffect(() => {
     let active = true;
@@ -182,26 +212,7 @@ function WorkspaceShell() {
       });
     }
 
-    apiFetch<CachedTaxonomyPayload>('/api/content/taxonomy')
-      .then((tax) => {
-        if (!active) return;
-        setTaxonomy(tax);
-        setLoadError(null);
-        void cacheTaxonomyOffline(tax);
-      })
-      .catch(async (err) => {
-        if (!active) return;
-        const fallback = await readTaxonomyOffline();
-        if (fallback) {
-          setTaxonomy(fallback);
-          setLoadError(null);
-        } else {
-          setLoadError(getReadableErrorMessage(err, 'Failed to load mathematics content.'));
-        }
-      })
-      .finally(() => {
-        if (active) setLoadingData(false);
-      });
+    void loadTaxonomyData();
 
     void getOfflineQuestionCount()
       .then((count) => {
@@ -213,7 +224,7 @@ function WorkspaceShell() {
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [loadTaxonomyData]);
 
   // Load user progress immediately (guest local store at 0ms, then Firestore when auth settles)
   useEffect(() => {
@@ -276,6 +287,15 @@ function WorkspaceShell() {
       window.setTimeout(() => setHeaderLinkCopied(false), 2000);
     }
   };
+
+  const safeChapters = useMemo(() => asArray<ChapterItem>(taxonomy?.chapters), [taxonomy]);
+  const safeTopics = useMemo(() => asArray<TopicItem>(taxonomy?.topics), [taxonomy]);
+  const safeConcepts = useMemo(() => asArray<ConceptItem>(taxonomy?.concepts), [taxonomy]);
+  const safeFacets = useMemo(() => normalizeTaxonomyFacets(taxonomy?.facets), [taxonomy]);
+  const safeCompletedConceptIds = useMemo(
+    () => asArray<string>(progress?.completedConceptIds),
+    [progress?.completedConceptIds],
+  );
 
   const navItems: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard }> = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -594,7 +614,7 @@ function WorkspaceShell() {
           </div>
         )}
 
-        {loadingData || !taxonomy ? (
+        {loadingData && !taxonomy ? (
           <div className="space-y-6 animate-fade-in">
             <div className="clay-card p-7 space-y-3">
               <div className="h-6 w-56 skeleton-bar" />
@@ -609,14 +629,40 @@ function WorkspaceShell() {
               ))}
             </div>
           </div>
+        ) : !taxonomy ? (
+          <div className="clay-card p-8 sm:p-10 text-center space-y-4 animate-panel-reveal">
+            <h2 className="text-lg font-extrabold text-[var(--text-primary)]">
+              Unable to Load Study Content
+            </h2>
+            <p className="text-sm text-[var(--text-muted)] max-w-lg mx-auto">
+              {loadError ?? 'The mathematics question catalog could not be loaded right now. Check your connection or backend availability and try again.'}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => void loadTaxonomyData()}
+                className="clay-btn-primary min-h-[44px] px-5 py-2.5 text-xs font-bold"
+              >
+                Retry Loading Content
+              </button>
+              <button
+                type="button"
+                disabled={syncingOffline}
+                onClick={() => void handleSyncOfflinePack()}
+                className="clay-btn-soft min-h-[44px] px-5 py-2.5 text-xs font-bold disabled:opacity-50"
+              >
+                {syncingOffline ? 'Syncing Offline Pack...' : 'Sync Offline Study Pack'}
+              </button>
+            </div>
+          </div>
         ) : (
           <div key={activeTab} className="animate-view-enter">
             <Suspense fallback={<ViewFallback />}>
               {activeTab === 'dashboard' && (
                 <DashboardView
-                  chapters={taxonomy.chapters}
-                  concepts={taxonomy.concepts}
-                  facets={taxonomy.facets}
+                  chapters={safeChapters}
+                  concepts={safeConcepts}
+                  facets={safeFacets}
                   progress={progress}
                   onStartPracticeConcepts={handleOpenPracticeWithConcepts}
                   onOpenConceptNotes={handleOpenConceptNotes}
@@ -630,9 +676,9 @@ function WorkspaceShell() {
 
               {activeTab === 'concepts' && (
                 <ConceptsView
-                  chapters={taxonomy.chapters}
-                  concepts={taxonomy.concepts}
-                  completedConceptIds={progress?.completedConceptIds ?? []}
+                  chapters={safeChapters}
+                  concepts={safeConcepts}
+                  completedConceptIds={safeCompletedConceptIds}
                   initialChapterId={conceptTarget.chapterId}
                   initialConceptId={conceptTarget.conceptId}
                   onSelectConcept={handleConceptSelected}
@@ -642,9 +688,9 @@ function WorkspaceShell() {
 
               {activeTab === 'practice' && (
                 <PracticeEngineView
-                  chapters={taxonomy.chapters}
-                  concepts={taxonomy.concepts}
-                  facets={taxonomy.facets}
+                  chapters={safeChapters}
+                  concepts={safeConcepts}
+                  facets={safeFacets}
                   preselectedConceptIds={preselectedConcepts}
                   resumeSessionRequest={resumePracticeRequest}
                   onClearPreselected={() => setPreselectedConcepts([])}
@@ -656,8 +702,8 @@ function WorkspaceShell() {
 
               {activeTab === 'rapid10' && (
                 <Rapid10View
-                  chapters={taxonomy.chapters}
-                  topics={taxonomy.topics}
+                  chapters={safeChapters}
+                  topics={safeTopics}
                   resumeSessionRequest={resumeRapid10Request}
                   onClearResumeRequest={() => setResumeRapid10Request(null)}
                   onProgressUpdated={() => void refreshProgress()}
@@ -667,8 +713,8 @@ function WorkspaceShell() {
 
               {activeTab === 'mock' && (
                 <MockTestEngineView
-                  chapters={taxonomy.chapters}
-                  facets={taxonomy.facets}
+                  chapters={safeChapters}
+                  facets={safeFacets}
                   resumeMockRequest={resumeMockRequest}
                   onClearResumeRequest={() => setResumeMockRequest(null)}
                   onProgressUpdated={() => void refreshProgress()}
@@ -677,9 +723,9 @@ function WorkspaceShell() {
 
               {activeTab === 'pyq_index' && (
                 <PyqIndexView
-                  chapters={taxonomy.chapters}
-                  concepts={taxonomy.concepts}
-                  facets={taxonomy.facets}
+                  chapters={safeChapters}
+                  concepts={safeConcepts}
+                  facets={safeFacets}
                   initialQuestionId={pyqTargetId}
                   onClearInitialQuestion={handleClearPyqTarget}
                   onQuestionInspect={handleQuestionInspect}
@@ -689,8 +735,8 @@ function WorkspaceShell() {
 
               {activeTab === 'weakness' && (
                 <WeaknessAnalysisView
-                  chapters={taxonomy.chapters}
-                  concepts={taxonomy.concepts}
+                  chapters={safeChapters}
+                  concepts={safeConcepts}
                   progress={progress}
                   onStartPracticeConcepts={handleOpenPracticeWithConcepts}
                 />
@@ -698,8 +744,8 @@ function WorkspaceShell() {
 
               {activeTab === 'daily_log' && (
                 <DailyLogView
-                  chapters={taxonomy.chapters}
-                  concepts={taxonomy.concepts}
+                  chapters={safeChapters}
+                  concepts={safeConcepts}
                   progress={progress}
                 />
               )}

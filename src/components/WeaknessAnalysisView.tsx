@@ -9,6 +9,7 @@ import {
   listWeaknessRecords,
 } from '../services/studentDataService';
 import type { ChapterItem, ConceptItem, UserProgress, WeaknessRecord } from '../types/content';
+import { asArray } from '../utils/safeArrays';
 import { formatDuration } from './DashboardView';
 
 interface WeaknessAnalysisViewProps {
@@ -38,6 +39,8 @@ export function WeaknessAnalysisView({
   onStartPracticeConcepts,
 }: WeaknessAnalysisViewProps) {
   const { activeUid, profile, targetExam, targetCycle } = useAuth();
+  const safeChapters = useMemo(() => asArray<ChapterItem>(chapters), [chapters]);
+  const safeConcepts = useMemo(() => asArray<ConceptItem>(concepts), [concepts]);
   const [records, setRecords] = useState<WeaknessRecord[]>([]);
   const [filterClass, setFilterClass] = useState<
     'ALL' | 'WEAK' | 'IMPROVING' | 'STRONG' | 'INSUFFICIENT_EVIDENCE'
@@ -50,34 +53,35 @@ export function WeaknessAnalysisView({
     setLoading(true);
     listWeaknessRecords(activeUid)
       .then((data) => {
-        setRecords(data);
+        setRecords(asArray<WeaknessRecord>(data));
         setError(null);
       })
       .catch((err) => setError(getReadableErrorMessage(err, 'Failed to load weakness data.')))
       .finally(() => setLoading(false));
   }, [activeUid]);
 
-  const conceptMap = useMemo(() => new Map(concepts.map((c) => [c.conceptId, c])), [concepts]);
-  const chapterMap = useMemo(() => new Map(chapters.map((c) => [c.chapterId, c])), [chapters]);
+  const conceptMap = useMemo(() => new Map(safeConcepts.map((c) => [c.conceptId, c])), [safeConcepts]);
+  const chapterMap = useMemo(() => new Map(safeChapters.map((c) => [c.chapterId, c])), [safeChapters]);
 
   const counts = useMemo(
     () => ({
-      STRONG: records.filter((r) => r.classification === 'STRONG').length,
-      IMPROVING: records.filter((r) => r.classification === 'IMPROVING').length,
-      WEAK: records.filter((r) => r.classification === 'WEAK').length,
-      INSUFFICIENT_EVIDENCE: records.filter((r) => r.classification === 'INSUFFICIENT_EVIDENCE').length,
+      STRONG: (records ?? []).filter((r) => r.classification === 'STRONG').length,
+      IMPROVING: (records ?? []).filter((r) => r.classification === 'IMPROVING').length,
+      WEAK: (records ?? []).filter((r) => r.classification === 'WEAK').length,
+      INSUFFICIENT_EVIDENCE: (records ?? []).filter((r) => r.classification === 'INSUFFICIENT_EVIDENCE').length,
     }),
     [records],
   );
 
   const visibleRecords = useMemo(() => {
+    const base = asArray<WeaknessRecord>(records);
     const list =
-      filterClass === 'ALL' ? records : records.filter((r) => r.classification === filterClass);
+      filterClass === 'ALL' ? base : base.filter((r) => r.classification === filterClass);
     return [...list].sort((a, b) => a.accuracy - b.accuracy);
   }, [records, filterClass]);
 
   const weakConceptIds = useMemo(
-    () => records.filter((r) => r.classification === 'WEAK').map((r) => r.conceptId),
+    () => (records ?? []).filter((r) => r.classification === 'WEAK').map((r) => r.conceptId),
     [records],
   );
 
@@ -93,11 +97,11 @@ export function WeaknessAnalysisView({
         targetExam,
         targetCycle: targetCycle || '2026-27',
         progress,
-        chapters,
-        concepts,
-        weaknessRecords: records,
-        dailyLogs,
-        sessions,
+        chapters: safeChapters,
+        concepts: safeConcepts,
+        weaknessRecords: records ?? [],
+        dailyLogs: asArray(dailyLogs),
+        sessions: asArray(sessions),
       });
     } catch (err) {
       setError(getReadableErrorMessage(err, 'Failed to export Excel report.'));
@@ -218,7 +222,7 @@ export function WeaknessAnalysisView({
         <div className="clay-card p-8 text-center text-sm font-semibold text-[var(--text-muted)]">
           Loading analysis...
         </div>
-      ) : records.length === 0 ? (
+      ) : (records ?? []).length === 0 ? (
         <div className="clay-card p-8 text-center space-y-2">
           <div className="text-sm font-extrabold text-[var(--text-primary)]">No analysis data available yet</div>
           <p className="text-sm text-[var(--text-muted)] max-w-xl mx-auto">
@@ -229,7 +233,7 @@ export function WeaknessAnalysisView({
         <div className="clay-card overflow-hidden">
           <div className="px-6 py-4 border-b border-[var(--border-glow)] flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-extrabold text-[var(--text-primary)]">
-              Concept Breakdown ({visibleRecords.length})
+              Concept Breakdown ({(visibleRecords ?? []).length})
             </h2>
             {filterClass !== 'ALL' && (
               <button
@@ -237,13 +241,13 @@ export function WeaknessAnalysisView({
                 onClick={() => setFilterClass('ALL')}
                 className="text-xs font-bold text-[var(--deep-rose)]"
               >
-                Show All ({records.length})
+                Show All ({(records ?? []).length})
               </button>
             )}
           </div>
 
           <div className="md:hidden divide-y divide-[var(--border-glow)]">
-            {visibleRecords.map((r) => {
+            {(visibleRecords ?? []).map((r) => {
               const con = conceptMap.get(r.conceptId);
               const ch = chapterMap.get(r.chapterId);
               const avgSec = r.attempts > 0 ? Math.round(r.totalTimeSec / r.attempts) : 0;
@@ -304,7 +308,7 @@ export function WeaknessAnalysisView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-glow)]">
-                {visibleRecords.map((r) => {
+                {(visibleRecords ?? []).map((r) => {
                   const con = conceptMap.get(r.conceptId);
                   const ch = chapterMap.get(r.chapterId);
                   const avgSec = r.attempts > 0 ? Math.round(r.totalTimeSec / r.attempts) : 0;

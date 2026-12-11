@@ -208,13 +208,13 @@ export async function saveLastActivity(
 
 export async function getLedgerEntries(uid: string | null | undefined): Promise<QuestionLedgerEntry[]> {
   if (isGuestUid(uid)) {
-    return Object.values(readGuestStore().ledger);
+    return Object.values(readGuestStore().ledger ?? {});
   }
   const path = `question_history/${uid}/ledger`;
   try {
     const q = query(collection(db, 'question_history', uid, 'ledger'), where('uid', '==', uid), limit(3500));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as QuestionLedgerEntry);
+    return (snap?.docs ?? []).map((d) => d.data() as QuestionLedgerEntry);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -231,10 +231,11 @@ export async function reserveQuestionsAtomically(params: {
   candidates: CanonicalQuestion[];
   targetCount: number;
 }): Promise<CanonicalQuestion[]> {
-  const { uid, sessionId, mode, candidates, targetCount } = params;
+  const { uid, sessionId, mode, candidates = [], targetCount } = params;
+  const safeCandidates = Array.isArray(candidates) ? candidates : [];
   const reserved: CanonicalQuestion[] = [];
-  const batchLimit = Math.min(candidates.length, 40);
-  const chunk = candidates.slice(0, batchLimit);
+  const batchLimit = Math.min(safeCandidates.length, 40);
+  const chunk = safeCandidates.slice(0, batchLimit);
 
   const safeSessionId = toValidDocId(sessionId, 'session');
 
@@ -1236,7 +1237,8 @@ export async function submitMockAttemptDoc(params: {
   unattemptedCount: number;
   accuracy: number;
 }> {
-  const { uid, mockId, questions, responses, questionStatuses, markedForReview, remainingSeconds, timeLimitSeconds, currentIndex } = params;
+  const { uid, mockId, questions = [], responses, questionStatuses, markedForReview, remainingSeconds, timeLimitSeconds, currentIndex } = params;
+  const safeQuestions = Array.isArray(questions) ? questions : [];
   const safeMockId = toValidDocId(mockId, 'mock');
   const safeRemaining = toNonNegInt(remainingSeconds, 14400);
   const safeTimeLimit = Math.max(60, toNonNegInt(timeLimitSeconds, 14400));
@@ -1246,14 +1248,14 @@ export async function submitMockAttemptDoc(params: {
   const safeStatuses = sanitizeBoundedStringMap(questionStatuses, 120, 64, 24) as MockAttempt['questionStatuses'];
   const perQuestionTime = Math.max(
     10,
-    Math.round((safeTimeLimit - safeRemaining) / Math.max(1, questions.length)),
+    Math.round((safeTimeLimit - safeRemaining) / Math.max(1, safeQuestions.length)),
   );
 
   let correctCount = 0;
   let incorrectCount = 0;
   let unattemptedCount = 0;
 
-  const evaluated = questions.map((q) => {
+  const evaluated = safeQuestions.map((q) => {
     const ans = safeResponses[q.canonicalId];
     if (!ans) {
       unattemptedCount += 1;
@@ -1606,7 +1608,10 @@ export async function submitMockAttemptDoc(params: {
 
 export async function listStudySessions(uid: string | null | undefined, maxRows = 15): Promise<StudySessionLog[]> {
   if (isGuestUid(uid)) {
-    return sortByCreatedDesc(Object.values(readGuestStore().studySessions), maxRows);
+    return sortByCreatedDesc(Object.values(readGuestStore().studySessions ?? {}), maxRows).map((s) => ({
+      ...s,
+      chapterNames: Array.isArray(s.chapterNames) ? s.chapterNames : [],
+    }));
   }
   const path = `study_sessions/${uid}/items`;
   try {
@@ -1618,7 +1623,13 @@ export async function listStudySessions(uid: string | null | undefined, maxRows 
     );
     const snap = await getDocs(q);
     return sortByCreatedDesc(
-      snap.docs.map((d) => d.data() as StudySessionLog),
+      (snap?.docs ?? []).map((d) => {
+        const s = d.data() as StudySessionLog;
+        return {
+          ...s,
+          chapterNames: Array.isArray(s.chapterNames) ? s.chapterNames : [],
+        };
+      }),
       maxRows,
     );
   } catch (err) {
@@ -1628,7 +1639,11 @@ export async function listStudySessions(uid: string | null | undefined, maxRows 
 
 export async function listMockAttempts(uid: string | null | undefined, maxRows = 15): Promise<MockAttempt[]> {
   if (isGuestUid(uid)) {
-    return sortByCreatedDesc(Object.values(readGuestStore().mockAttempts), maxRows);
+    return sortByCreatedDesc(Object.values(readGuestStore().mockAttempts ?? {}), maxRows).map((m) => ({
+      ...m,
+      questionIds: Array.isArray(m.questionIds) ? m.questionIds : [],
+      markedForReview: Array.isArray(m.markedForReview) ? m.markedForReview : [],
+    }));
   }
   const path = `mock_attempts/${uid}/tests`;
   try {
@@ -1640,7 +1655,14 @@ export async function listMockAttempts(uid: string | null | undefined, maxRows =
     );
     const snap = await getDocs(q);
     return sortByCreatedDesc(
-      snap.docs.map((d) => d.data() as MockAttempt),
+      (snap?.docs ?? []).map((d) => {
+        const m = d.data() as MockAttempt;
+        return {
+          ...m,
+          questionIds: Array.isArray(m.questionIds) ? m.questionIds : [],
+          markedForReview: Array.isArray(m.markedForReview) ? m.markedForReview : [],
+        };
+      }),
       maxRows,
     );
   } catch (err) {
@@ -1650,7 +1672,13 @@ export async function listMockAttempts(uid: string | null | undefined, maxRows =
 
 export async function listRapid10History(uid: string | null | undefined, maxRows = 15): Promise<Rapid10Session[]> {
   if (isGuestUid(uid)) {
-    return sortByCreatedDesc(Object.values(readGuestStore().rapid10Sessions), maxRows);
+    return sortByCreatedDesc(Object.values(readGuestStore().rapid10Sessions ?? {}), maxRows).map((r) => ({
+      ...r,
+      chapterIds: Array.isArray(r.chapterIds) ? r.chapterIds : [],
+      topicIds: Array.isArray(r.topicIds) ? r.topicIds : [],
+      conceptIds: Array.isArray(r.conceptIds) ? r.conceptIds : [],
+      questionIds: Array.isArray(r.questionIds) ? r.questionIds : [],
+    }));
   }
   const path = `rapid10_history/${uid}/sessions`;
   try {
@@ -1662,7 +1690,16 @@ export async function listRapid10History(uid: string | null | undefined, maxRows
     );
     const snap = await getDocs(q);
     return sortByCreatedDesc(
-      snap.docs.map((d) => d.data() as Rapid10Session),
+      (snap?.docs ?? []).map((d) => {
+        const r = d.data() as Rapid10Session;
+        return {
+          ...r,
+          chapterIds: Array.isArray(r.chapterIds) ? r.chapterIds : [],
+          topicIds: Array.isArray(r.topicIds) ? r.topicIds : [],
+          conceptIds: Array.isArray(r.conceptIds) ? r.conceptIds : [],
+          questionIds: Array.isArray(r.questionIds) ? r.questionIds : [],
+        };
+      }),
       maxRows,
     );
   } catch (err) {
@@ -1672,7 +1709,10 @@ export async function listRapid10History(uid: string | null | undefined, maxRows
 
 export async function listPracticeHistory(uid: string | null | undefined, maxRows = 15): Promise<PracticeSession[]> {
   if (isGuestUid(uid)) {
-    return sortByCreatedDesc(Object.values(readGuestStore().practiceSessions), maxRows);
+    return sortByCreatedDesc(Object.values(readGuestStore().practiceSessions ?? {}), maxRows).map((p) => ({
+      ...p,
+      questionIds: Array.isArray(p.questionIds) ? p.questionIds : [],
+    }));
   }
   const path = `practice_attempts/${uid}/sessions`;
   try {
@@ -1684,7 +1724,13 @@ export async function listPracticeHistory(uid: string | null | undefined, maxRow
     );
     const snap = await getDocs(q);
     return sortByCreatedDesc(
-      snap.docs.map((d) => d.data() as PracticeSession),
+      (snap?.docs ?? []).map((d) => {
+        const p = d.data() as PracticeSession;
+        return {
+          ...p,
+          questionIds: Array.isArray(p.questionIds) ? p.questionIds : [],
+        };
+      }),
       maxRows,
     );
   } catch (err) {
@@ -1694,7 +1740,10 @@ export async function listPracticeHistory(uid: string | null | undefined, maxRow
 
 export async function listDailyLogs(uid: string | null | undefined, maxRows = 60): Promise<DailyLogEntry[]> {
   if (isGuestUid(uid)) {
-    return sortByDateKeyDesc(Object.values(readGuestStore().dailyLogs), maxRows);
+    return sortByDateKeyDesc(Object.values(readGuestStore().dailyLogs ?? {}), maxRows).map((l) => ({
+      ...l,
+      conceptsStudied: Array.isArray(l.conceptsStudied) ? l.conceptsStudied : [],
+    }));
   }
   const path = `daily_logs/${uid}/days`;
   try {
@@ -1706,7 +1755,13 @@ export async function listDailyLogs(uid: string | null | undefined, maxRows = 60
     );
     const snap = await getDocs(q);
     return sortByDateKeyDesc(
-      snap.docs.map((d) => d.data() as DailyLogEntry),
+      (snap?.docs ?? []).map((d) => {
+        const l = d.data() as DailyLogEntry;
+        return {
+          ...l,
+          conceptsStudied: Array.isArray(l.conceptsStudied) ? l.conceptsStudied : [],
+        };
+      }),
       maxRows,
     );
   } catch (err) {
@@ -1716,7 +1771,12 @@ export async function listDailyLogs(uid: string | null | undefined, maxRows = 60
 
 export async function listWeaknessRecords(uid: string | null | undefined): Promise<WeaknessRecord[]> {
   if (isGuestUid(uid)) {
-    return Object.values(readGuestStore().weaknessRecords).slice(0, 100);
+    return Object.values(readGuestStore().weaknessRecords ?? {})
+      .slice(0, 100)
+      .map((w) => ({
+        ...w,
+        recentOutcomes: Array.isArray(w.recentOutcomes) ? w.recentOutcomes : [],
+      }));
   }
   const path = `weakness_records/${uid}/concepts`;
   try {
@@ -1726,7 +1786,13 @@ export async function listWeaknessRecords(uid: string | null | undefined): Promi
       limit(100),
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as WeaknessRecord);
+    return (snap?.docs ?? []).map((d) => {
+      const w = d.data() as WeaknessRecord;
+      return {
+        ...w,
+        recentOutcomes: Array.isArray(w.recentOutcomes) ? w.recentOutcomes : [],
+      };
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -1734,7 +1800,7 @@ export async function listWeaknessRecords(uid: string | null | undefined): Promi
 
 export async function listBookmarks(uid: string | null | undefined): Promise<BookmarkEntry[]> {
   if (isGuestUid(uid)) {
-    return sortByCreatedDesc(Object.values(readGuestStore().bookmarks), 200);
+    return sortByCreatedDesc(Object.values(readGuestStore().bookmarks ?? {}), 200);
   }
   const path = `bookmarks/${uid}/items`;
   try {
@@ -1745,7 +1811,7 @@ export async function listBookmarks(uid: string | null | undefined): Promise<Boo
     );
     const snap = await getDocs(q);
     return sortByCreatedDesc(
-      snap.docs.map((d) => d.data() as BookmarkEntry),
+      (snap?.docs ?? []).map((d) => d.data() as BookmarkEntry),
       200,
     );
   } catch (err) {
@@ -1774,7 +1840,7 @@ export async function toggleBookmarkItem(
       canonicalId: safeCanonicalId,
       chapterId: safeChapterId,
       conceptId: safeConceptId,
-      examName: question.examMetadata.examName.slice(0, 64),
+      examName: (question.examMetadata?.examName ?? 'SSC').slice(0, 64),
       note: '',
       createdAt: Date.now(),
     };
@@ -1794,7 +1860,7 @@ export async function toggleBookmarkItem(
       canonicalId: safeCanonicalId,
       chapterId: safeChapterId,
       conceptId: safeConceptId,
-      examName: question.examMetadata.examName.slice(0, 64),
+      examName: (question.examMetadata?.examName ?? 'SSC').slice(0, 64),
       note: '',
       createdAt: serverTimestamp(),
     });
@@ -1808,7 +1874,7 @@ export async function listContentReviews(): Promise<ContentReviewOverride[]> {
   const path = 'content_reviews';
   try {
     const snap = await getDocs(query(collection(db, 'content_reviews'), limit(500)));
-    return snap.docs.map((d) => d.data() as ContentReviewOverride);
+    return (snap?.docs ?? []).map((d) => d.data() as ContentReviewOverride);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }

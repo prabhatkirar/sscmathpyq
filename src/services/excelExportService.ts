@@ -37,7 +37,7 @@ function formatCellText(raw: string | null | undefined, maxLen = 1800): string {
 }
 
 function setAutoColWidths(ws: XLSX.WorkSheet, widths: number[]): void {
-  ws['!cols'] = widths.map((wch) => ({ wch }));
+  ws['!cols'] = (widths ?? []).map((wch) => ({ wch }));
 }
 
 export interface StudyReportExportInput {
@@ -65,6 +65,12 @@ export function exportStudyReportExcel(input: StudyReportExportInput): string {
     sessions,
   } = input;
 
+  const safeChapters = Array.isArray(chapters) ? chapters : [];
+  const safeConcepts = Array.isArray(concepts) ? concepts : [];
+  const safeWeakness = Array.isArray(weaknessRecords) ? weaknessRecords : [];
+  const safeDailyLogs = Array.isArray(dailyLogs) ? dailyLogs : [];
+  const safeSessions = Array.isArray(sessions) ? sessions : [];
+
   const wb = XLSX.utils.book_new();
   const today = getTodayStamp();
   const graded = (progress?.correctCount ?? 0) + (progress?.incorrectCount ?? 0);
@@ -84,15 +90,15 @@ export function exportStudyReportExcel(input: StudyReportExportInput): string {
     { Metric: 'Total Study Time', Value: formatDurationHuman(progress?.totalStudySeconds ?? 0) },
     { Metric: 'Current Streak (Days)', Value: progress?.currentStreak ?? 0 },
     { Metric: 'Longest Streak (Days)', Value: progress?.longestStreak ?? 0 },
-    { Metric: 'Mastered Concepts', Value: progress?.completedConceptIds?.length ?? 0 },
-    { Metric: 'Total Concepts Available', Value: concepts.length },
+    { Metric: 'Mastered Concepts', Value: (progress?.completedConceptIds ?? []).length },
+    { Metric: 'Total Concepts Available', Value: safeConcepts.length },
   ];
   const wsOverview = XLSX.utils.json_to_sheet(overviewRows);
   setAutoColWidths(wsOverview, [30, 32]);
   XLSX.utils.book_append_sheet(wb, wsOverview, 'Overview');
 
   // Sheet 2: Chapter Progress
-  const chapterRows = chapters.map((ch) => {
+  const chapterRows = safeChapters.map((ch) => {
     const solved = progress?.chapterSolvedCounts?.[ch.chapterId] ?? 0;
     const ready = ch.readyPyqCount ?? 0;
     const pct = ready > 0 ? Math.min(100, Math.round((solved / ready) * 1000) / 10) : 0;
@@ -111,11 +117,11 @@ export function exportStudyReportExcel(input: StudyReportExportInput): string {
   XLSX.utils.book_append_sheet(wb, wsChapters, 'Chapter Progress');
 
   // Sheet 3: Concept Mastery & Weakness
-  const conceptMap = new Map(concepts.map((c) => [c.conceptId, c]));
-  const chapterMap = new Map(chapters.map((c) => [c.chapterId, c]));
+  const conceptMap = new Map(safeConcepts.map((c) => [c.conceptId, c]));
+  const chapterMap = new Map(safeChapters.map((c) => [c.chapterId, c]));
   const weaknessRows =
-    weaknessRecords.length > 0
-      ? [...weaknessRecords]
+    safeWeakness.length > 0
+      ? [...safeWeakness]
           .sort((a, b) => a.accuracy - b.accuracy)
           .map((w) => ({
             'Concept ID': w.conceptId,
@@ -153,8 +159,8 @@ export function exportStudyReportExcel(input: StudyReportExportInput): string {
 
   // Sheet 4: Daily Study Log
   const dailyRows =
-    dailyLogs.length > 0
-      ? dailyLogs.map((d) => {
+    safeDailyLogs.length > 0
+      ? safeDailyLogs.map((d) => {
           const dayGraded = d.correctAnswers + d.incorrectAnswers;
           const dayAcc = dayGraded > 0 ? Math.round((d.correctAnswers / dayGraded) * 1000) / 10 : 0;
           return {
@@ -188,8 +194,8 @@ export function exportStudyReportExcel(input: StudyReportExportInput): string {
 
   // Sheet 5: Recent Sessions
   const sessionRows =
-    sessions.length > 0
-      ? sessions.map((s) => ({
+    safeSessions.length > 0
+      ? safeSessions.map((s) => ({
           'Session Title': s.title,
           Mode: s.mode,
           Questions: s.questionCount,
@@ -224,13 +230,14 @@ export function exportPyqListExcel(
 ): string {
   const wb = XLSX.utils.book_new();
   const today = getTodayStamp();
+  const safeQuestions = Array.isArray(questions) ? questions : [];
 
-  const rows = questions.map((q) => ({
+  const rows = safeQuestions.map((q) => ({
     'PYQ ID': q.canonicalId,
-    Exam: q.examMetadata.examName,
-    Year: q.examMetadata.examYear ?? '',
-    Tier: q.examMetadata.tier ?? '',
-    Shift: q.examMetadata.shift ?? '',
+    Exam: q.examMetadata?.examName ?? '',
+    Year: q.examMetadata?.examYear ?? '',
+    Tier: q.examMetadata?.tier ?? '',
+    Shift: q.examMetadata?.shift ?? '',
     Chapter: q.chapterNameEn ?? q.chapterNameHi ?? '',
     Concept: q.conceptNameEn ?? q.conceptNameHi ?? '',
     Difficulty: q.derivedDifficulty,

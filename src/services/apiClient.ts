@@ -9,6 +9,13 @@ import type {
   TrickItem,
 } from '../types/content';
 import {
+  asArray,
+  looksLikeHtmlPayload,
+  normalizeAllocatedResponse,
+  normalizeItemsListResponse,
+  normalizeTaxonomyPayload,
+} from '../utils/safeArrays';
+import {
   allocateOfflineQuestions,
   cacheKbItemsOffline,
   cacheQuestionsOffline,
@@ -98,12 +105,45 @@ async function tryOfflineFallback<T>(url: string, options: RequestInit): Promise
   return null;
 }
 
+function validateAndNormalizeEndpointPayload(url: string, parsed: unknown): { valid: boolean; value: unknown } {
+  const pathname = url.split('?')[0];
+
+  if (pathname === '/api/content/taxonomy') {
+    const normalized = normalizeTaxonomyPayload(parsed);
+    return normalized ? { valid: true, value: normalized } : { valid: false, value: null };
+  }
+
+  if (
+    pathname === '/api/content/questions' ||
+    pathname === '/api/content/questions/query' ||
+    pathname === '/api/content/questions/by-ids' ||
+    /^\/api\/content\/(formulas|rules|tricks|examples)$/.test(pathname)
+  ) {
+    const normalized = normalizeItemsListResponse(parsed);
+    return normalized ? { valid: true, value: normalized } : { valid: false, value: null };
+  }
+
+  if (pathname === '/api/content/questions/allocate') {
+    const normalized = normalizeAllocatedResponse(parsed);
+    return normalized ? { valid: true, value: normalized } : { valid: false, value: null };
+  }
+
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'error' in parsed && Object.keys(parsed as object).length === 1) {
+    return { valid: false, value: null };
+  }
+
+  return { valid: true, value: parsed };
+}
+
 function passivelyCacheResponse(url: string, data: unknown): void {
   if (!data || typeof data !== 'object') return;
   const pathname = url.split('?')[0];
 
   if (pathname === '/api/content/taxonomy') {
-    void cacheTaxonomyOffline(data as CachedTaxonomyPayload);
+    const normalized = normalizeTaxonomyPayload(data);
+    if (normalized) {
+      void cacheTaxonomyOffline(normalized);
+    }
     return;
   }
   if (
@@ -111,15 +151,15 @@ function passivelyCacheResponse(url: string, data: unknown): void {
     pathname === '/api/content/questions/query' ||
     pathname === '/api/content/questions/by-ids'
   ) {
-    const items = (data as { items?: CanonicalQuestion[] }).items;
-    if (Array.isArray(items) && items.length > 0) {
+    const items = asArray<CanonicalQuestion>((data as { items?: unknown }).items);
+    if (items.length > 0) {
       void cacheQuestionsOffline(items);
     }
     return;
   }
   if (pathname === '/api/content/questions/allocate') {
-    const allocated = (data as { allocated?: CanonicalQuestion[] }).allocated;
-    if (Array.isArray(allocated) && allocated.length > 0) {
+    const allocated = asArray<CanonicalQuestion>((data as { allocated?: unknown }).allocated);
+    if (allocated.length > 0) {
       void cacheQuestionsOffline(allocated);
     }
     return;
@@ -127,10 +167,10 @@ function passivelyCacheResponse(url: string, data: unknown): void {
   const kbMatch = pathname.match(/^\/api\/content\/(formulas|rules|tricks|examples)$/);
   if (kbMatch) {
     const kind = kbMatch[1] as 'formulas' | 'rules' | 'tricks' | 'examples';
-    const items = (data as {
-      items?: Array<FormulaItem | RuleItem | TrickItem | SolvedExampleItem>;
-    }).items;
-    if (Array.isArray(items) && items.length > 0) {
+    const items = asArray<FormulaItem | RuleItem | TrickItem | SolvedExampleItem>(
+      (data as { items?: unknown }).items,
+    );
+    if (items.length > 0) {
       void cacheKbItemsOffline(kind, items);
     }
   }
@@ -177,31 +217,50 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
   }
 
   const text = await res.text();
-  let parsed: unknown = {};
-  if (text) {
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  const isHtmlBody = contentType.includes('text/html') || looksLikeHtmlPayload(text);
+
+  let parsed: unknown = null;
+  let jsonValid = false;
+  if (text && !isHtmlBody) {
     try {
       parsed = JSON.parse(text);
+      jsonValid = true;
     } catch {
-      parsed = { error: text };
+      jsonValid = false;
     }
+  } else if (!text && res.ok) {
+    parsed = {};
+    jsonValid = true;
   }
 
-  if (!res.ok) {
-    if (res.status >= 502) {
+  if (!res.ok || !jsonValid) {
+    if (res.status >= 404 || !jsonValid) {
       const offlineData = await tryOfflineFallback<T>(url, options);
       if (offlineData !== null) {
         return offlineData;
       }
     }
     const errMsg =
-      typeof parsed === 'object' && parsed !== null && 'error' in parsed
+      jsonValid && typeof parsed === 'object' && parsed !== null && 'error' in parsed
         ? String((parsed as { error: unknown }).error)
-        : `Request failed with status ${res.status}`;
+        : !jsonValid
+          ? 'Study backend API is unavailable in this environment.'
+          : `Request failed with status ${res.status}`;
     throw new Error(errMsg);
   }
 
-  passivelyCacheResponse(url, parsed);
-  return parsed as T;
+  const validated = validateAndNormalizeEndpointPayload(url, parsed);
+  if (!validated.valid) {
+    const offlineData = await tryOfflineFallback<T>(url, options);
+    if (offlineData !== null) {
+      return offlineData;
+    }
+    throw new Error('Received unexpected response shape from study API.');
+  }
+
+  passivelyCacheResponse(url, validated.value);
+  return validated.value as T;
 }
 
 const memoryGetCache = new Map<string, unknown>();
@@ -222,6 +281,7 @@ export function readSessionCache<T>(key: string): T | null {
 }
 
 export function writeSessionCache<T>(key: string, value: T): void {
+  if (!value || typeof value !== 'object') return;
   memoryGetCache.set(key, value);
   try {
     localStorage.setItem(key, JSON.stringify(value));
@@ -238,7 +298,11 @@ export async function cachedApiGet<T>(url: string, cacheKey?: string): Promise<T
   const key = cacheKey ?? `api-cache:${url}`;
   const mem = memoryGetCache.get(key);
   if (mem !== undefined) {
-    return mem as T;
+    const validated = validateAndNormalizeEndpointPayload(url, mem);
+    if (validated.valid) {
+      return validated.value as T;
+    }
+    memoryGetCache.delete(key);
   }
   const data = await apiFetch<T>(url);
   writeSessionCache(key, data);

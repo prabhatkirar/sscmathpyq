@@ -8,6 +8,15 @@ import {
 } from './pwaHelpers.ts';
 import { parseShareUrl } from './shareLink.ts';
 import {
+  asArray,
+  looksLikeHtmlPayload,
+  normalizeAllocatedResponse,
+  normalizeItemsListResponse,
+  normalizeTaxonomyFacets,
+  normalizeTaxonomyPayload,
+  safeMap,
+} from './safeArrays.ts';
+import {
   computeWeaknessClassification,
   getPreviousDateKey,
   getTodayDateKey,
@@ -20,6 +29,61 @@ import {
   toSortMillis,
   toValidDocId,
 } from './studyMathHelpers.ts';
+
+describe('safeArrays & payload normalization', () => {
+  it('safely handles undefined, null, non-array, and valid arrays in asArray and safeMap', () => {
+    assert.deepEqual(asArray(undefined), []);
+    assert.deepEqual(asArray(null), []);
+    assert.deepEqual(asArray({ a: 1 }), []);
+    assert.deepEqual(asArray('not-an-array'), []);
+    assert.deepEqual(safeMap<number, number>(undefined, (n) => n * 2), []);
+    assert.deepEqual(safeMap<number, number>(null, (n) => n * 2), []);
+    assert.deepEqual(safeMap<number, number>([2, 3], (n) => n * 2), [4, 6]);
+  });
+
+  it('rejects HTML SPA-rewrite payloads and malformed objects in normalizeTaxonomyPayload', () => {
+    assert.equal(looksLikeHtmlPayload('  <!doctype html><html></html>'), true);
+    assert.equal(looksLikeHtmlPayload('{"chapters": []}'), false);
+    assert.equal(normalizeTaxonomyPayload({ error: '<!doctype html>...' }), null);
+    assert.equal(normalizeTaxonomyPayload(null), null);
+    assert.equal(normalizeTaxonomyPayload({}), null);
+  });
+
+  it('normalizes partial taxonomy payloads with safe default sub-arrays and facet counts', () => {
+    const normalized = normalizeTaxonomyPayload({
+      chapters: [{ chapterId: 'CH-1', nameEn: 'Percent' }],
+      topics: undefined,
+      facets: { exams: undefined, counts: { readyQuestions: 42 } },
+    });
+    assert.ok(normalized);
+    assert.equal(normalized.chapters.length, 1);
+    assert.deepEqual(normalized.topics, []);
+    assert.deepEqual(normalized.subtopics, []);
+    assert.deepEqual(normalized.concepts, []);
+    assert.deepEqual(normalized.facets.exams, []);
+    assert.deepEqual(normalized.facets.years, []);
+    assert.equal(normalized.facets.counts.readyQuestions, 42);
+    assert.equal(normalized.facets.counts.chapters, 0);
+
+    const emptyFacets = normalizeTaxonomyFacets(undefined);
+    assert.deepEqual(emptyFacets.tiers, []);
+    assert.equal(emptyFacets.counts.readyQuestions, 0);
+  });
+
+  it('validates and normalizes items list and allocate API responses', () => {
+    assert.equal(normalizeItemsListResponse({ error: 'html' }), null);
+    const itemsRes = normalizeItemsListResponse<{ id: string }>({ items: [{ id: 'Q-1' }] });
+    assert.ok(itemsRes);
+    assert.equal(itemsRes.items.length, 1);
+    assert.equal(itemsRes.totalPages, 1);
+
+    assert.equal(normalizeAllocatedResponse({ allocated: undefined }), null);
+    const allocRes = normalizeAllocatedResponse({ allocated: [], totalMatchingPoolCount: 10 });
+    assert.ok(allocRes);
+    assert.deepEqual(allocRes.allocated, []);
+    assert.equal(allocRes.totalMatchingPoolCount, 10);
+  });
+});
 
 describe('studyMathHelpers', () => {
   it('sanitizes Firestore document IDs safely and within length limits', () => {

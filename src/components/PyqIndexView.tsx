@@ -37,6 +37,7 @@ import type {
   QuestionLedgerEntry,
   TaxonomyFacets,
 } from '../types/content';
+import { asArray, normalizeTaxonomyFacets } from '../utils/safeArrays';
 import { buildShareUrl, copyLinkToClipboard } from '../utils/shareLink';
 import { QuestionWorkbench } from './QuestionWorkbench';
 import { ClayToggle, RichMathContent } from './RichMathContent';
@@ -68,6 +69,9 @@ export function PyqIndexView({
   onOpenConcepts,
 }: PyqIndexViewProps) {
   const { activeUid } = useAuth();
+  const safeChapters = useMemo(() => asArray<ChapterItem>(chapters), [chapters]);
+  const safeConcepts = useMemo(() => asArray<ConceptItem>(concepts), [concepts]);
+  const safeFacets = useMemo(() => normalizeTaxonomyFacets(facets), [facets]);
 
   const [search, setSearch] = useState('');
   const [chapterId, setChapterId] = useState('');
@@ -118,9 +122,10 @@ export function PyqIndexView({
     })
       .then((res) => {
         if (!active) return;
-        if (res.items.length > 0) {
-          setSelectedQuestion(res.items[0]);
-          onQuestionInspectRef.current?.(res.items[0]);
+        const items = asArray<CanonicalQuestion>(res?.items);
+        if (items.length > 0) {
+          setSelectedQuestion(items[0]);
+          onQuestionInspectRef.current?.(items[0]);
         }
         onClearInitialQuestionRef.current?.();
       })
@@ -141,8 +146,10 @@ export function PyqIndexView({
         getLedgerEntries(activeUid),
         listBookmarks(activeUid),
       ]);
-      setLedgerMap(new Map(ledger.map((l) => [l.canonicalId, l])));
-      setBookmarkedIds(new Set(bms.map((b) => b.canonicalId)));
+      const safeLedger = asArray<QuestionLedgerEntry>(ledger);
+      const safeBms = asArray<{ canonicalId: string }>(bms);
+      setLedgerMap(new Map(safeLedger.map((l) => [l.canonicalId, l])));
+      setBookmarkedIds(new Set(safeBms.map((b) => b.canonicalId)));
     } catch (err) {
       console.error('Failed loading ledger/bookmarks:', err);
     }
@@ -224,9 +231,10 @@ export function PyqIndexView({
         body: JSON.stringify(body),
       });
 
-      setQuestions(data.items);
-      setTotal(data.total);
-      setTotalPages(data.totalPages);
+      const items = asArray<CanonicalQuestion>(data?.items);
+      setQuestions(items);
+      setTotal(typeof data?.total === 'number' ? data.total : items.length);
+      setTotalPages(typeof data?.totalPages === 'number' && data.totalPages > 0 ? data.totalPages : 1);
     } catch (err) {
       setError(getReadableErrorMessage(err, 'Failed to load PYQ Index.'));
     } finally {
@@ -349,13 +357,13 @@ export function PyqIndexView({
   };
 
   const visibleConcepts = useMemo(() => {
-    if (chapterId) return concepts.filter((c) => c.chapterId === chapterId);
-    return concepts;
-  }, [concepts, chapterId]);
+    if (chapterId) return safeConcepts.filter((c) => c.chapterId === chapterId);
+    return safeConcepts;
+  }, [safeConcepts, chapterId]);
 
   const selectedConceptObj = useMemo(
-    () => (conceptId ? concepts.find((c) => c.conceptId === conceptId) ?? null : null),
-    [concepts, conceptId],
+    () => (conceptId ? safeConcepts.find((c) => c.conceptId === conceptId) ?? null : null),
+    [safeConcepts, conceptId],
   );
 
   const handleExportFilteredExcel = async () => {
@@ -397,8 +405,9 @@ export function PyqIndexView({
             method: 'POST',
             body: JSON.stringify({ ...baseBody, page: p }),
           });
-          collected.push(...res.items);
-          if (p >= res.totalPages || res.items.length < 40) break;
+          const pageItems = asArray<CanonicalQuestion>(res?.items);
+          collected.push(...pageItems);
+          if (p >= (res?.totalPages ?? 1) || pageItems.length < 40) break;
         }
       }
 
@@ -421,7 +430,7 @@ export function PyqIndexView({
         <div className="space-y-1">
           <h1 className="text-xl font-extrabold text-[var(--text-primary)]">PYQ Index</h1>
           <p className="text-xs sm:text-sm text-[var(--text-muted)]">
-            {facets.counts.readyQuestions.toLocaleString()} Unique SSC Mathematics PYQs · 2022–2026
+            {safeFacets.counts.readyQuestions.toLocaleString()} Unique SSC Mathematics PYQs · 2022–2026
           </p>
         </div>
 
@@ -555,7 +564,7 @@ export function PyqIndexView({
                 className="clay-inset min-h-[42px] px-3 py-2 text-xs font-bold text-[var(--text-primary)] focus:outline-none"
               >
                 <option value="">All Exams</option>
-                {facets.exams.map((ex) => (
+                {(safeFacets.exams ?? []).map((ex) => (
                   <option key={ex.family} value={ex.family}>
                     {ex.family} ({ex.countReady})
                   </option>
@@ -572,7 +581,7 @@ export function PyqIndexView({
                 className="clay-inset min-h-[42px] px-3 py-2 text-xs font-bold text-[var(--text-primary)] focus:outline-none"
               >
                 <option value="">All Years</option>
-                {facets.years.map((y) => (
+                {(safeFacets.years ?? []).map((y) => (
                   <option key={y.year} value={y.year}>
                     {y.year} ({y.countReady})
                   </option>
@@ -589,7 +598,7 @@ export function PyqIndexView({
                 className="clay-inset min-h-[42px] px-3 py-2 text-xs font-bold text-[var(--text-primary)] focus:outline-none"
               >
                 <option value="">All Tiers</option>
-                {facets.tiers.map((t) => (
+                {(safeFacets.tiers ?? []).map((t) => (
                   <option key={t.tier} value={t.tier}>
                     {t.tier} ({t.countReady})
                   </option>
@@ -606,7 +615,7 @@ export function PyqIndexView({
                 className="clay-inset min-h-[42px] px-3 py-2 text-xs font-bold text-[var(--text-primary)] focus:outline-none"
               >
                 <option value="">All Shifts</option>
-                {facets.shifts.slice(0, 60).map((s) => (
+                {(safeFacets.shifts ?? []).slice(0, 60).map((s) => (
                   <option key={s.shift} value={s.shift}>
                     {s.shift} ({s.countReady})
                   </option>
@@ -652,8 +661,8 @@ export function PyqIndexView({
                 aria-label="Filter by Chapter"
                 className="clay-inset min-h-[42px] px-3 py-2 text-xs font-bold text-[var(--text-primary)] focus:outline-none col-span-2 sm:col-span-3"
               >
-                <option value="">All Chapters ({chapters.length})</option>
-                {chapters.map((ch) => (
+                <option value="">All Chapters ({safeChapters.length})</option>
+                {(safeChapters ?? []).map((ch) => (
                   <option key={ch.chapterId} value={ch.chapterId}>
                     {ch.nameEn} ({ch.readyPyqCount ?? 0})
                   </option>
@@ -669,8 +678,8 @@ export function PyqIndexView({
                 aria-label="Filter by Concept"
                 className="clay-inset min-h-[42px] px-3 py-2 text-xs font-bold text-[var(--text-primary)] focus:outline-none col-span-2 sm:col-span-3"
               >
-                <option value="">All Concepts ({visibleConcepts.length})</option>
-                {visibleConcepts.map((c) => (
+                <option value="">All Concepts ({(visibleConcepts ?? []).length})</option>
+                {(visibleConcepts ?? []).map((c) => (
                   <option key={c.conceptId} value={c.conceptId}>
                     {c.name} ({c.readyPyqCount ?? 0})
                   </option>
@@ -737,13 +746,13 @@ export function PyqIndexView({
                 </div>
               ))}
             </div>
-          ) : questions.length === 0 ? (
+          ) : (questions ?? []).length === 0 ? (
             <div className="clay-card p-10 text-center text-sm font-semibold text-[var(--text-muted)]">
               No questions matched the selected filters.
             </div>
           ) : (
             <div className="space-y-4">
-              {questions.map((q) => {
+              {(questions ?? []).map((q) => {
                 const ledger = ledgerMap.get(q.canonicalId);
                 const isB = bookmarkedIds.has(q.canonicalId);
                 const isCopied = copiedId === q.canonicalId;
@@ -751,10 +760,10 @@ export function PyqIndexView({
                   <div key={q.canonicalId} className="clay-card clay-interactive p-4 sm:p-5 space-y-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
                       <div className="flex flex-wrap items-center gap-2 font-semibold">
-                        <span className="font-bold text-[var(--deep-rose)]">{q.examMetadata.examName}</span>
+                        <span className="font-bold text-[var(--deep-rose)]">{q.examMetadata?.examName ?? 'SSC'}</span>
                         <span aria-hidden="true">·</span>
-                        <span>{q.examMetadata.examYear ?? ''}</span>
-                        {q.examMetadata.tier && (
+                        <span>{q.examMetadata?.examYear ?? ''}</span>
+                        {q.examMetadata?.tier && (
                           <>
                             <span aria-hidden="true">·</span>
                             <span>{q.examMetadata.tier}</span>

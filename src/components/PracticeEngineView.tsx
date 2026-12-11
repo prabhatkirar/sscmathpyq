@@ -25,6 +25,7 @@ import type {
   QuestionLedgerEntry,
   TaxonomyFacets,
 } from '../types/content';
+import { asArray, normalizeTaxonomyFacets } from '../utils/safeArrays';
 import { getDifficultyLabel, QuestionWorkbench } from './QuestionWorkbench';
 import { ClayToggle, cleanMathArtifacts } from './RichMathContent';
 
@@ -52,6 +53,10 @@ export function PracticeEngineView({
   onProgressUpdated,
 }: PracticeEngineViewProps) {
   const { activeUid } = useAuth();
+  const safeChapters = useMemo(() => asArray<ChapterItem>(chapters), [chapters]);
+  const safeConcepts = useMemo(() => asArray<ConceptItem>(concepts), [concepts]);
+  const safeFacets = useMemo(() => normalizeTaxonomyFacets(facets), [facets]);
+
   const [subMode, setSubMode] = useState<'BUILDER' | 'HISTORY'>('BUILDER');
 
   const [selectedChapters, setSelectedChapters] = useState<string[]>([]);
@@ -96,13 +101,14 @@ export function PracticeEngineView({
   }, []);
 
   useEffect(() => {
-    if (preselectedConceptIds && preselectedConceptIds.length > 0) {
-      setSelectedConcepts(preselectedConceptIds);
-      const matched = concepts.filter((c) => preselectedConceptIds.includes(c.conceptId));
+    const safePreselected = asArray<string>(preselectedConceptIds);
+    if (safePreselected.length > 0) {
+      setSelectedConcepts(safePreselected);
+      const matched = safeConcepts.filter((c) => safePreselected.includes(c.conceptId));
       setSelectedChapters(Array.from(new Set(matched.map((c) => c.chapterId))));
       onClearPreselected?.();
     }
-  }, [preselectedConceptIds, concepts, onClearPreselected]);
+  }, [preselectedConceptIds, safeConcepts, onClearPreselected]);
 
   const refreshLedgerAndBookmarks = useCallback(async () => {
     try {
@@ -111,10 +117,13 @@ export function PracticeEngineView({
         listBookmarks(activeUid),
         listPracticeHistory(activeUid, 10),
       ]);
+      const safeLedger = asArray<QuestionLedgerEntry>(ledger);
+      const safeBookmarks = asArray<{ canonicalId: string }>(bookmarks);
+      const safeHist = asArray<PracticeSession>(hist);
       loadedLedgerForUidRef.current = activeUid;
-      setLedgerEntries(ledger);
-      setBookmarkedIds(new Set(bookmarks.map((b) => b.canonicalId)));
-      setPracticeHistory(hist);
+      setLedgerEntries(safeLedger);
+      setBookmarkedIds(new Set(safeBookmarks.map((b) => b.canonicalId)));
+      setPracticeHistory(safeHist);
     } catch (err) {
       console.error('Failed to load ledger/bookmarks:', err);
     }
@@ -125,7 +134,7 @@ export function PracticeEngineView({
   }, [refreshLedgerAndBookmarks]);
 
   const inProgressSession = useMemo(
-    () => practiceHistory.find((s) => s.status === 'ACTIVE' && s.questionIds.length > 0) ?? null,
+    () => (practiceHistory ?? []).find((s) => s.status === 'ACTIVE' && (s.questionIds ?? []).length > 0) ?? null,
     [practiceHistory],
   );
 
@@ -136,26 +145,27 @@ export function PracticeEngineView({
       try {
         const res = await apiFetch<{ items: CanonicalQuestion[] }>('/api/content/questions/by-ids', {
           method: 'POST',
-          body: JSON.stringify({ ids: sess.questionIds }),
+          body: JSON.stringify({ ids: asArray<string>(sess.questionIds) }),
         });
-        if (res.items.length === 0) {
+        const items = asArray<CanonicalQuestion>(res?.items);
+        if (items.length === 0) {
           setError('Could not restore questions for this practice session.');
           return;
         }
-        const firstUnanswered = res.items.findIndex((item) => !sess.outcomes?.[item.canonicalId]);
+        const firstUnanswered = items.findIndex((item) => !sess.outcomes?.[item.canonicalId]);
         const savedIndex =
           typeof sess.currentIndex === 'number'
-            ? Math.min(sess.currentIndex, Math.max(0, res.items.length - 1))
+            ? Math.min(sess.currentIndex, Math.max(0, items.length - 1))
             : firstUnanswered >= 0
               ? firstUnanswered
               : 0;
         const chapterNames = Array.from(
-          new Set(res.items.map((item) => item.chapterNameEn ?? item.chapterNameHi ?? 'Mathematics')),
+          new Set(items.map((item) => item.chapterNameEn ?? item.chapterNameHi ?? 'Mathematics')),
         );
         const title = `Practice · ${chapterNames.slice(0, 2).join(', ')}${chapterNames.length > 2 ? ` +${chapterNames.length - 2}` : ''}`;
 
         completedSessionIdsRef.current.delete(sess.sessionId);
-        setQuestions(res.items);
+        setQuestions(items);
         setSessionId(sess.sessionId);
         setSessionTitle(title);
         setCurrentIdx(savedIndex);
@@ -164,15 +174,15 @@ export function PracticeEngineView({
         setSessionCompleted(false);
         setSessionStartMs(Date.now() - (sess.durationSeconds ?? 0) * 1000);
         setQuestionStartMs(Date.now());
-        setPoolInfo(`Resumed session · ${Object.keys(sess.outcomes ?? {}).length}/${res.items.length} answered`);
+        setPoolInfo(`Resumed session · ${Object.keys(sess.outcomes ?? {}).length}/${items.length} answered`);
         void saveLastActivity(activeUid, {
           type: 'PRACTICE',
           tab: 'practice',
           sessionId: sess.sessionId,
           title,
-          subtitle: `Question ${savedIndex + 1} of ${res.items.length}`,
+          subtitle: `Question ${savedIndex + 1} of ${items.length}`,
           currentIndex: savedIndex,
-          totalCount: res.items.length,
+          totalCount: items.length,
         }).catch(() => {});
       } catch (err) {
         setError(getReadableErrorMessage(err, 'Failed to resume practice session.'));
@@ -190,14 +200,14 @@ export function PracticeEngineView({
   }, [resumeSessionRequest, handleResumePractice, onClearResumeRequest]);
 
   const completedOrAllocatedSet = useMemo(
-    () => new Set(ledgerEntries.map((l) => l.canonicalId)),
+    () => new Set((ledgerEntries ?? []).map((l) => l.canonicalId)),
     [ledgerEntries],
   );
 
   const visibleConcepts = useMemo(() => {
-    let list = concepts;
-    if (selectedChapters.length > 0) {
-      const set = new Set(selectedChapters);
+    let list = safeConcepts;
+    if ((selectedChapters ?? []).length > 0) {
+      const set = new Set(selectedChapters ?? []);
       list = list.filter((c) => set.has(c.chapterId));
     }
     if (conceptSearch.trim()) {
@@ -210,7 +220,7 @@ export function PracticeEngineView({
       );
     }
     return list;
-  }, [concepts, selectedChapters, conceptSearch]);
+  }, [safeConcepts, selectedChapters, conceptSearch]);
 
   const toggleItem = <T extends string>(arr: T[], val: T, setter: (next: T[]) => void) => {
     if (arr.includes(val)) setter(arr.filter((x) => x !== val));
@@ -229,10 +239,11 @@ export function PracticeEngineView({
     setError(null);
     setPoolInfo(null);
     try {
-      const latestLedger =
+      const latestLedger = asArray<QuestionLedgerEntry>(
         loadedLedgerForUidRef.current === activeUid
           ? ledgerEntries
-          : await getLedgerEntries(activeUid);
+          : await getLedgerEntries(activeUid),
+      );
       loadedLedgerForUidRef.current = activeUid;
       const excludeIds = latestLedger.map((l) => l.canonicalId);
 
@@ -261,23 +272,27 @@ export function PracticeEngineView({
         body: JSON.stringify(payload),
       });
 
-      if (res.allocated.length === 0) {
+      const allocatedCandidates = asArray<CanonicalQuestion>(res?.allocated);
+      if (allocatedCandidates.length === 0) {
+        const poolCount = res?.totalMatchingPoolCount ?? 0;
         setError(
-          res.totalMatchingPoolCount === 0
+          poolCount === 0
             ? 'No verified PYQs matched these filters. Try broadening your selection.'
-            : `All ${res.totalMatchingPoolCount} matching questions have already been completed.`,
+            : `All ${poolCount} matching questions have already been completed.`,
         );
         return;
       }
 
       const newSessionId = `prac-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const reserved = await reserveQuestionsAtomically({
-        uid: activeUid,
-        sessionId: newSessionId,
-        mode: 'PRACTICE',
-        candidates: res.allocated,
-        targetCount: questionCount,
-      });
+      const reserved = asArray<CanonicalQuestion>(
+        await reserveQuestionsAtomically({
+          uid: activeUid,
+          sessionId: newSessionId,
+          mode: 'PRACTICE',
+          candidates: allocatedCandidates,
+          targetCount: questionCount,
+        }),
+      );
 
       if (reserved.length === 0) {
         setError('Questions were already allocated in another session. Please try again.');
@@ -332,7 +347,7 @@ export function PracticeEngineView({
       setSessionStartMs(Date.now());
       setQuestionStartMs(Date.now());
       setPoolInfo(
-        `${reserved.length} new questions · ${res.excludedCompletedCount} completed PYQs excluded`,
+        `${reserved.length} new questions · ${res?.excludedCompletedCount ?? 0} completed PYQs excluded`,
       );
       void saveLastActivity(activeUid, {
         type: 'PRACTICE',
@@ -344,7 +359,7 @@ export function PracticeEngineView({
         totalCount: reserved.length,
       }).catch(() => {});
       void listPracticeHistory(activeUid, 10)
-        .then((hist) => setPracticeHistory(hist))
+        .then((hist) => setPracticeHistory(asArray<PracticeSession>(hist)))
         .catch(() => {});
     } catch (err) {
       setError(getReadableErrorMessage(err, 'Failed to start practice session.'));
@@ -503,10 +518,11 @@ export function PracticeEngineView({
     setLoading(true);
     setError(null);
     try {
-      const latest =
+      const latest = asArray<QuestionLedgerEntry>(
         loadedLedgerForUidRef.current === activeUid
           ? ledgerEntries
-          : await getLedgerEntries(activeUid);
+          : await getLedgerEntries(activeUid),
+      );
       loadedLedgerForUidRef.current = activeUid;
       setLedgerEntries(latest);
       const completedIds = latest.filter((l) => l.status === 'COMPLETED').map((l) => l.canonicalId).slice(0, 60);
@@ -517,7 +533,7 @@ export function PracticeEngineView({
           method: 'POST',
           body: JSON.stringify({ ids: completedIds }),
         });
-        setHistoryQuestions(res.items);
+        setHistoryQuestions(asArray<CanonicalQuestion>(res?.items));
       }
       setSubMode('HISTORY');
     } catch (err) {
@@ -557,7 +573,7 @@ export function PracticeEngineView({
                   setSessionCompleted(false);
                   setError(null);
                   void listPracticeHistory(activeUid, 10)
-                    .then((hist) => setPracticeHistory(hist))
+                    .then((hist) => setPracticeHistory(asArray<PracticeSession>(hist)))
                     .catch(() => {});
                 }}
                 className="clay-btn-soft min-h-[42px] sm:min-h-0 px-4 py-2 text-xs font-bold flex items-center gap-1.5"
@@ -590,7 +606,7 @@ export function PracticeEngineView({
         )}
 
         <div className="flex flex-wrap gap-2">
-          {questions.map((item, idx) => {
+          {(questions ?? []).map((item, idx) => {
             const out = outcomes[item.canonicalId];
             let cls = 'clay-btn-soft';
             if (idx === currentIdx) cls = 'clay-chip-active rounded-xl';
@@ -654,7 +670,7 @@ export function PracticeEngineView({
             }`}
           >
             <History className="w-3.5 h-3.5" />
-            <span>Completed ({ledgerEntries.filter((l) => l.status === 'COMPLETED').length})</span>
+            <span>Completed ({(ledgerEntries ?? []).filter((l) => l.status === 'COMPLETED').length})</span>
           </button>
         </div>
       </div>
@@ -667,7 +683,7 @@ export function PracticeEngineView({
               <span>Paused Practice Session Available</span>
             </div>
             <div className="text-sm font-bold text-[var(--text-primary)]">
-              {Object.keys(inProgressSession.outcomes ?? {}).length} / {inProgressSession.questionIds.length} Questions Answered
+              {Object.keys(inProgressSession.outcomes ?? {}).length} / {(inProgressSession.questionIds ?? []).length} Questions Answered
             </div>
           </div>
           <button
@@ -720,20 +736,20 @@ export function PracticeEngineView({
               <div className="text-sm font-extrabold text-[var(--text-primary)]">
                 Completed Questions Review
               </div>
-              {historyQuestions.length === 0 ? (
+              {(historyQuestions ?? []).length === 0 ? (
                 <p className="text-sm text-[var(--text-muted)]">No completed questions recorded yet.</p>
               ) : (
                 <div className="space-y-2.5">
-                  {historyQuestions.map((hq, idx) => {
+                  {(historyQuestions ?? []).map((hq, idx) => {
                     const entry = ledgerEntries.find((l) => l.canonicalId === hq.canonicalId);
                     return (
                       <div key={hq.canonicalId} className="clay-inset p-4 flex items-center justify-between gap-4">
                         <div className="min-w-0 space-y-0.5">
                           <div className="text-xs font-mono text-[var(--text-muted)]">
-                            {hq.chapterNameEn ?? hq.chapterNameHi} · {hq.examMetadata.examName} {hq.examMetadata.examYear ?? ''}
+                            {hq.chapterNameEn ?? hq.chapterNameHi} · {hq.examMetadata?.examName ?? 'SSC'} {hq.examMetadata?.examYear ?? ''}
                           </div>
                           <div className="text-sm font-medium text-[var(--text-primary)] truncate">
-                            {cleanMathArtifacts(hq.questionText.replace(/\[IMAGE:\s*https?:\/\/[^\]]+\]/gi, '[Diagram]'))}
+                            {cleanMathArtifacts((hq.questionText ?? '').replace(/\[IMAGE:\s*https?:\/\/[^\]]+\]/gi, '[Diagram]'))}
                           </div>
                         </div>
                         <div className="flex items-center gap-3 shrink-0">
@@ -778,38 +794,44 @@ export function PracticeEngineView({
                   </button>
                 )}
               </div>
-              <div className="stagger-grid grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 max-h-56 overflow-y-auto p-1">
-                {chapters.map((ch) => {
-                  const active = selectedChapters.includes(ch.chapterId);
-                  return (
-                    <button
-                      key={ch.chapterId}
-                      type="button"
-                      onClick={() => {
-                        const next = active
-                          ? selectedChapters.filter((id) => id !== ch.chapterId)
-                          : [...selectedChapters, ch.chapterId];
-                        setSelectedChapters(next);
-                        if (next.length > 0) {
-                          const allowedSet = new Set(next);
-                          setSelectedConcepts((prev) =>
-                            prev.filter((cid) => {
-                              const found = concepts.find((c) => c.conceptId === cid);
-                              return found && allowedSet.has(found.chapterId);
-                            }),
-                          );
-                        }
-                      }}
-                      className={`text-left min-h-[42px] px-3.5 py-2.5 rounded-2xl text-xs transition-all flex items-center justify-between gap-2 ${
-                        active ? 'clay-chip-active' : 'clay-card-sm text-[var(--text-primary)]'
-                      }`}
-                    >
-                      <span className="truncate font-semibold">{ch.nameEn}</span>
-                      <span className="font-mono opacity-75 tabular-nums shrink-0">{ch.readyPyqCount ?? 0}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              {safeChapters.length === 0 ? (
+                <div className="clay-inset p-4 text-xs text-[var(--text-muted)]">
+                  No chapters loaded yet.
+                </div>
+              ) : (
+                <div className="stagger-grid grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 max-h-56 overflow-y-auto p-1">
+                  {(safeChapters ?? []).map((ch) => {
+                    const active = selectedChapters.includes(ch.chapterId);
+                    return (
+                      <button
+                        key={ch.chapterId}
+                        type="button"
+                        onClick={() => {
+                          const next = active
+                            ? selectedChapters.filter((id) => id !== ch.chapterId)
+                            : [...selectedChapters, ch.chapterId];
+                          setSelectedChapters(next);
+                          if (next.length > 0) {
+                            const allowedSet = new Set(next);
+                            setSelectedConcepts((prev) =>
+                              prev.filter((cid) => {
+                                const found = safeConcepts.find((c) => c.conceptId === cid);
+                                return found && allowedSet.has(found.chapterId);
+                              }),
+                            );
+                          }
+                        }}
+                        className={`text-left min-h-[42px] px-3.5 py-2.5 rounded-2xl text-xs transition-all flex items-center justify-between gap-2 ${
+                          active ? 'clay-chip-active' : 'clay-card-sm text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <span className="truncate font-semibold">{ch.nameEn}</span>
+                        <span className="font-mono opacity-75 tabular-nums shrink-0">{ch.readyPyqCount ?? 0}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Compact Step 2: Concepts Directly Inside Selected Chapters */}
@@ -821,7 +843,7 @@ export function PracticeEngineView({
                 <div className="flex items-center gap-3">
                   <button
                     type="button"
-                    onClick={() => setSelectedConcepts(visibleConcepts.slice(0, 10).map((c) => c.conceptId))}
+                    onClick={() => setSelectedConcepts((visibleConcepts ?? []).slice(0, 10).map((c) => c.conceptId))}
                     className="text-xs font-bold text-[var(--deep-rose)]"
                   >
                     Select Top 10
@@ -850,40 +872,44 @@ export function PracticeEngineView({
               </div>
 
               <div className="max-h-60 overflow-y-auto clay-inset p-2 space-y-1">
-                {visibleConcepts.map((c) => {
-                  const active = selectedConcepts.includes(c.conceptId);
-                  return (
-                    <div
-                      key={c.conceptId}
-                      className="flex items-center justify-between min-h-[42px] px-3 py-2 rounded-xl text-xs hover:bg-white/30 gap-2"
-                    >
-                      <label className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={active}
-                          onChange={() => handleToggleConcept(c.conceptId)}
-                          className="accent-[var(--deep-rose)] w-4 h-4"
-                        />
-                        <span className="truncate font-semibold text-[var(--text-primary)]">{c.name}</span>
-                      </label>
-                      <div className="flex items-center gap-2.5 shrink-0">
-                        {onOpenConceptNotes && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenConceptNotes(c.chapterId, c.conceptId)}
-                            className="text-[11px] font-bold text-[var(--accent-indigo)] hover:underline flex items-center gap-1"
-                          >
-                            <BookOpen className="w-3 h-3" />
-                            <span>Notes</span>
-                          </button>
-                        )}
-                        <span className="font-mono text-[var(--text-muted)] tabular-nums">
-                          {c.readyPyqCount ?? 0}
-                        </span>
+                {(visibleConcepts ?? []).length === 0 ? (
+                  <p className="text-xs text-[var(--text-muted)] p-3 text-center">No concepts matched.</p>
+                ) : (
+                  (visibleConcepts ?? []).map((c) => {
+                    const active = selectedConcepts.includes(c.conceptId);
+                    return (
+                      <div
+                        key={c.conceptId}
+                        className="flex items-center justify-between min-h-[42px] px-3 py-2 rounded-xl text-xs hover:bg-white/30 gap-2"
+                      >
+                        <label className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={active}
+                            onChange={() => handleToggleConcept(c.conceptId)}
+                            className="accent-[var(--deep-rose)] w-4 h-4"
+                          />
+                          <span className="truncate font-semibold text-[var(--text-primary)]">{c.name}</span>
+                        </label>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          {onOpenConceptNotes && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenConceptNotes(c.chapterId, c.conceptId)}
+                              className="text-[11px] font-bold text-[var(--accent-indigo)] hover:underline flex items-center gap-1"
+                            >
+                              <BookOpen className="w-3 h-3" />
+                              <span>Notes</span>
+                            </button>
+                          )}
+                          <span className="font-mono text-[var(--text-muted)] tabular-nums">
+                            {c.readyPyqCount ?? 0}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })
+                )}
               </div>
             </div>
           </div>
@@ -910,7 +936,7 @@ export function PracticeEngineView({
             <div className="space-y-1.5">
               <div className="text-xs font-bold text-[var(--text-muted)]">Exam</div>
               <div className="grid grid-cols-2 gap-2">
-                {facets.exams.map((ex) => {
+                {(safeFacets.exams ?? []).map((ex) => {
                   const active = selectedExams.includes(ex.family);
                   return (
                     <button
@@ -932,7 +958,7 @@ export function PracticeEngineView({
             <div className="space-y-1.5">
               <div className="text-xs font-bold text-[var(--text-muted)]">Year (2022–2026)</div>
               <div className="flex flex-wrap gap-1.5">
-                {facets.years.map((yr) => {
+                {(safeFacets.years ?? []).map((yr) => {
                   const active = selectedYears.includes(yr.year);
                   return (
                     <button
@@ -953,7 +979,7 @@ export function PracticeEngineView({
             <div className="space-y-1.5">
               <div className="text-xs font-bold text-[var(--text-muted)]">Tier</div>
               <div className="flex flex-wrap gap-1.5">
-                {facets.tiers.map((t) => {
+                {(safeFacets.tiers ?? []).map((t) => {
                   const active = selectedTiers.includes(t.tier);
                   return (
                     <button

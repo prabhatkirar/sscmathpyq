@@ -17,6 +17,7 @@ import type {
   UserProgress,
   WeaknessRecord,
 } from '../types/content';
+import { asArray } from '../utils/safeArrays';
 import { formatDuration } from './DashboardView';
 
 interface DailyLogViewProps {
@@ -26,9 +27,10 @@ interface DailyLogViewProps {
 }
 
 function summarizeWindow(logs: DailyLogEntry[], daysCount: number) {
+  const safeLogs = asArray<DailyLogEntry>(logs);
   const today = getTodayDateKey();
   const cutoffMs = new Date(`${today}T00:00:00Z`).getTime() - (daysCount - 1) * 86400000;
-  const matched = logs.filter((l) => new Date(`${l.dateKey}T00:00:00Z`).getTime() >= cutoffMs);
+  const matched = safeLogs.filter((l) => new Date(`${l.dateKey}T00:00:00Z`).getTime() >= cutoffMs);
 
   let attempted = 0;
   let completed = 0;
@@ -66,6 +68,8 @@ function getWeakLabel(cls: string): string {
 
 export function DailyLogView({ chapters, concepts, progress }: DailyLogViewProps) {
   const { activeUid, profile, targetExam, targetCycle } = useAuth();
+  const safeChapters = useMemo(() => asArray<ChapterItem>(chapters), [chapters]);
+  const safeConcepts = useMemo(() => asArray<ConceptItem>(concepts), [concepts]);
   const [logs, setLogs] = useState<DailyLogEntry[]>([]);
   const [weaknessRecords, setWeaknessRecords] = useState<WeaknessRecord[]>([]);
   const [sessions, setSessions] = useState<StudySessionLog[]>([]);
@@ -80,9 +84,9 @@ export function DailyLogView({ chapters, concepts, progress }: DailyLogViewProps
       listStudySessions(activeUid, 25),
     ])
       .then(([dLogs, wRecs, sess]) => {
-        setLogs(dLogs);
-        setWeaknessRecords(wRecs);
-        setSessions(sess);
+        setLogs(asArray<DailyLogEntry>(dLogs));
+        setWeaknessRecords(asArray<WeaknessRecord>(wRecs));
+        setSessions(asArray<StudySessionLog>(sess));
         setError(null);
       })
       .catch((err) => setError(getReadableErrorMessage(err, 'Failed to load daily log.')))
@@ -90,10 +94,14 @@ export function DailyLogView({ chapters, concepts, progress }: DailyLogViewProps
   }, [activeUid]);
 
   const todayKey = getTodayDateKey();
-  const todayLog = useMemo(() => logs.find((l) => l.dateKey === todayKey) ?? null, [logs, todayKey]);
+  const todayLog = useMemo(() => (logs ?? []).find((l) => l.dateKey === todayKey) ?? null, [logs, todayKey]);
   const weekly = useMemo(() => summarizeWindow(logs, 7), [logs]);
   const monthly = useMemo(() => summarizeWindow(logs, 30), [logs]);
-  const conceptMap = useMemo(() => new Map(concepts.map((c) => [c.conceptId, c])), [concepts]);
+  const conceptMap = useMemo(() => new Map(safeConcepts.map((c) => [c.conceptId, c])), [safeConcepts]);
+  const readyChapters = useMemo(
+    () => safeChapters.filter((c) => (c.readyPyqCount ?? 0) > 0),
+    [safeChapters],
+  );
 
   return (
     <div className="space-y-6">
@@ -123,11 +131,11 @@ export function DailyLogView({ chapters, concepts, progress }: DailyLogViewProps
                 targetExam,
                 targetCycle: targetCycle || '2026-27',
                 progress,
-                chapters,
-                concepts,
-                weaknessRecords,
-                dailyLogs: logs,
-                sessions,
+                chapters: safeChapters,
+                concepts: safeConcepts,
+                weaknessRecords: weaknessRecords ?? [],
+                dailyLogs: logs ?? [],
+                sessions: sessions ?? [],
               })
             }
             className="clay-btn-soft min-h-[42px] px-4 py-2 text-xs font-bold flex items-center gap-1.5"
@@ -181,19 +189,19 @@ export function DailyLogView({ chapters, concepts, progress }: DailyLogViewProps
         <div className="px-6 py-4 border-b border-[var(--border-glow)] flex items-center gap-2">
           <Clock className="w-4 h-4 text-[var(--accent-indigo)]" />
           <h2 className="text-sm font-extrabold text-[var(--text-primary)]">
-            Daily Activity ({logs.length} Active Days)
+            Daily Activity ({(logs ?? []).length} Active Days)
           </h2>
         </div>
         {loading ? (
           <div className="p-8 text-center text-sm font-semibold text-[var(--text-muted)]">Loading logs...</div>
-        ) : logs.length === 0 ? (
+        ) : (logs ?? []).length === 0 ? (
           <div className="p-8 text-center text-sm font-semibold text-[var(--text-muted)]">
             No daily study activity recorded yet.
           </div>
         ) : (
           <>
             <div className="md:hidden divide-y divide-[var(--border-glow)]">
-              {logs.map((row) => (
+              {(logs ?? []).map((row) => (
                 <div key={row.dateKey} className="p-4 space-y-2 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-mono text-sm font-extrabold text-[var(--text-primary)]">
@@ -228,7 +236,7 @@ export function DailyLogView({ chapters, concepts, progress }: DailyLogViewProps
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-glow)]">
-                  {logs.map((row) => (
+                  {(logs ?? []).map((row) => (
                     <tr key={row.dateKey} className="hover:bg-white/25">
                       <td className="py-3 px-4 font-mono font-bold">{row.dateKey}</td>
                       <td className="py-3 px-4 font-mono tabular-nums">{row.questionsAttempted}</td>
@@ -252,10 +260,11 @@ export function DailyLogView({ chapters, concepts, progress }: DailyLogViewProps
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="clay-card p-6 space-y-4">
           <h2 className="text-sm font-extrabold text-[var(--text-primary)]">Chapter Progress</h2>
-          <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
-            {chapters
-              .filter((c) => (c.readyPyqCount ?? 0) > 0)
-              .map((ch) => {
+          {readyChapters.length === 0 ? (
+            <p className="text-sm text-[var(--text-muted)]">No chapter progress available yet.</p>
+          ) : (
+            <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
+              {(readyChapters ?? []).map((ch) => {
                 const solved = progress?.chapterSolvedCounts?.[ch.chapterId] ?? 0;
                 const totalReady = ch.readyPyqCount ?? 0;
                 const pct = totalReady > 0 ? Math.min(100, Math.round((solved / totalReady) * 100)) : 0;
@@ -276,18 +285,19 @@ export function DailyLogView({ chapters, concepts, progress }: DailyLogViewProps
                   </div>
                 );
               })}
-          </div>
+            </div>
+          )}
         </div>
 
         <div className="clay-card p-6 space-y-4">
           <h2 className="text-sm font-extrabold text-[var(--text-primary)]">
-            Concept Progress ({weaknessRecords.length})
+            Concept Progress ({(weaknessRecords ?? []).length})
           </h2>
-          {weaknessRecords.length === 0 ? (
+          {(weaknessRecords ?? []).length === 0 ? (
             <p className="text-sm text-[var(--text-muted)]">No concept progress recorded yet.</p>
           ) : (
             <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-              {weaknessRecords.map((w) => (
+              {(weaknessRecords ?? []).map((w) => (
                 <div key={w.conceptId} className="clay-inset px-4 py-2.5 flex items-center justify-between text-xs">
                   <div className="min-w-0 pr-3">
                     <div className="font-bold text-[var(--text-primary)] truncate">

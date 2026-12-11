@@ -39,6 +39,7 @@ import type {
   UserProgress,
   WeaknessRecord,
 } from '../types/content';
+import { asArray, normalizeTaxonomyFacets } from '../utils/safeArrays';
 import clayPractice from '../assets/images/clay_practice_abacus_1796970648325.jpg';
 import clayMock from '../assets/images/clay_mock_timer_1796970648277.jpg';
 import clayAnalytics from '../assets/images/clay_analytics_prism_1796970649829.jpg';
@@ -101,6 +102,10 @@ export function DashboardView({
   onNavigate,
 }: DashboardViewProps) {
   const { activeUid, profile, targetExam, targetCycle, updateTargetPreferences } = useAuth();
+  const safeChapters = useMemo(() => asArray<ChapterItem>(chapters), [chapters]);
+  const safeConcepts = useMemo(() => asArray<ConceptItem>(concepts), [concepts]);
+  const safeFacets = useMemo(() => normalizeTaxonomyFacets(facets), [facets]);
+
   const [recentSessions, setRecentSessions] = useState<StudySessionLog[]>([]);
   const [weaknessRecords, setWeaknessRecords] = useState<WeaknessRecord[]>([]);
   const [dailyLogs, setDailyLogs] = useState<DailyLogEntry[]>([]);
@@ -121,9 +126,9 @@ export function DashboardView({
     ])
       .then(([sessions, weaknesses, logs, resume]) => {
         if (!active) return;
-        setRecentSessions(sessions);
-        setWeaknessRecords(weaknesses);
-        setDailyLogs(logs);
+        setRecentSessions(asArray<StudySessionLog>(sessions));
+        setWeaknessRecords(asArray<WeaknessRecord>(weaknesses));
+        setDailyLogs(asArray<DailyLogEntry>(logs));
         setResumeData(resume);
         setDashboardError(null);
       })
@@ -141,17 +146,17 @@ export function DashboardView({
     };
   }, [activeUid, progress?.pyqsAttempted, progress?.lastActivity?.updatedAtMs]);
 
-  const conceptMap = useMemo(() => new Map(concepts.map((c) => [c.conceptId, c])), [concepts]);
-  const chapterMap = useMemo(() => new Map(chapters.map((c) => [c.chapterId, c])), [chapters]);
+  const conceptMap = useMemo(() => new Map(safeConcepts.map((c) => [c.conceptId, c])), [safeConcepts]);
+  const chapterMap = useMemo(() => new Map(safeChapters.map((c) => [c.chapterId, c])), [safeChapters]);
   const conceptsByChapter = useMemo(() => {
     const map = new Map<string, ConceptItem[]>();
-    for (const c of concepts) {
+    for (const c of safeConcepts) {
       const list = map.get(c.chapterId) ?? [];
       list.push(c);
       map.set(c.chapterId, list);
     }
     return map;
-  }, [concepts]);
+  }, [safeConcepts]);
 
   const gradedTotal = (progress?.correctCount ?? 0) + (progress?.incorrectCount ?? 0);
   const accuracy =
@@ -159,7 +164,7 @@ export function DashboardView({
 
   const weakConcepts = useMemo(
     () =>
-      weaknessRecords
+      (weaknessRecords ?? [])
         .filter((w) => w.classification === 'WEAK')
         .sort((a, b) => a.accuracy - b.accuracy),
     [weaknessRecords],
@@ -167,7 +172,7 @@ export function DashboardView({
 
   const recommendedConcepts = useMemo(
     () =>
-      weaknessRecords
+      (weaknessRecords ?? [])
         .filter((w) => w.classification === 'WEAK' || w.classification === 'IMPROVING')
         .sort((a, b) => a.accuracy - b.accuracy)
         .slice(0, 5),
@@ -175,8 +180,8 @@ export function DashboardView({
   );
 
   const overallReadyProgress =
-    facets.counts.readyQuestions > 0
-      ? Math.round(((progress?.pyqsSolved ?? 0) / facets.counts.readyQuestions) * 1000) / 10
+    safeFacets.counts.readyQuestions > 0
+      ? Math.round(((progress?.pyqsSolved ?? 0) / safeFacets.counts.readyQuestions) * 1000) / 10
       : 0;
 
   const handleTargetChange = async (nextExam: ExamFamily) => {
@@ -222,7 +227,7 @@ export function DashboardView({
             Welcome, {profile?.displayName ?? 'Aspirant'}
           </h1>
           <p className="text-xs sm:text-sm text-[var(--text-muted)]">
-            {facets.counts.readyQuestions.toLocaleString()} Verified PYQs · {chapters.length} Chapters · {concepts.length} Concepts · 2022–2026
+            {safeFacets.counts.readyQuestions.toLocaleString()} Verified PYQs · {safeChapters.length} Chapters · {safeConcepts.length} Concepts · 2022–2026
           </p>
         </div>
 
@@ -246,8 +251,8 @@ export function DashboardView({
                 targetExam,
                 targetCycle: targetCycle || '2026-27',
                 progress,
-                chapters,
-                concepts,
+                chapters: safeChapters,
+                concepts: safeConcepts,
                 weaknessRecords,
                 dailyLogs,
                 sessions: recentSessions,
@@ -317,7 +322,7 @@ export function DashboardView({
                     {resumeData.activeMock.label}
                   </div>
                   <div className="text-xs text-[var(--text-muted)] tabular-nums">
-                    Question {(resumeData.activeMock.currentIndex ?? 0) + 1} / {resumeData.activeMock.questionIds.length} ·{' '}
+                    Question {(resumeData.activeMock.currentIndex ?? 0) + 1} / {(resumeData.activeMock.questionIds ?? []).length} ·{' '}
                     {Object.keys(resumeData.activeMock.responses ?? {}).length} answered
                   </div>
                   <div className="h-1.5 w-full rounded-full bg-black/5 dark:bg-white/10 overflow-hidden">
@@ -326,7 +331,7 @@ export function DashboardView({
                       style={{
                         width: `${Math.round(
                           (Object.keys(resumeData.activeMock.responses ?? {}).length /
-                            Math.max(1, resumeData.activeMock.questionIds.length)) *
+                            Math.max(1, (resumeData.activeMock.questionIds ?? []).length)) *
                             100,
                         )}%`,
                       }}
@@ -354,14 +359,14 @@ export function DashboardView({
                     </span>
                     <span className="font-mono tabular-nums">
                       {Object.keys(resumeData.activePractice.outcomes ?? {}).length}/
-                      {resumeData.activePractice.questionIds.length}
+                      {(resumeData.activePractice.questionIds ?? []).length}
                     </span>
                   </div>
                   <div className="text-sm font-bold text-[var(--text-primary)] line-clamp-1">
-                    Practice ({resumeData.activePractice.questionIds.length} PYQs)
+                    Practice ({(resumeData.activePractice.questionIds ?? []).length} PYQs)
                   </div>
                   <div className="text-xs text-[var(--text-muted)] tabular-nums">
-                    Question {Math.min((resumeData.activePractice.currentIndex ?? 0) + 1, resumeData.activePractice.questionIds.length)} ·{' '}
+                    Question {Math.min((resumeData.activePractice.currentIndex ?? 0) + 1, Math.max(1, (resumeData.activePractice.questionIds ?? []).length))} ·{' '}
                     {resumeData.activePractice.correctCount} correct
                   </div>
                   <div className="h-1.5 w-full rounded-full bg-black/5 dark:bg-white/10 overflow-hidden">
@@ -370,7 +375,7 @@ export function DashboardView({
                       style={{
                         width: `${Math.round(
                           (Object.keys(resumeData.activePractice.outcomes ?? {}).length /
-                            Math.max(1, resumeData.activePractice.questionIds.length)) *
+                            Math.max(1, (resumeData.activePractice.questionIds ?? []).length)) *
                             100,
                         )}%`,
                       }}
@@ -398,14 +403,14 @@ export function DashboardView({
                     </span>
                     <span className="font-mono tabular-nums">
                       {Object.keys(resumeData.activeRapid10.outcomes ?? {}).length}/
-                      {resumeData.activeRapid10.questionIds.length}
+                      {(resumeData.activeRapid10.questionIds ?? []).length}
                     </span>
                   </div>
                   <div className="text-sm font-bold text-[var(--text-primary)]">
-                    Rapid 10 Sprint ({resumeData.activeRapid10.questionIds.length} Questions)
+                    Rapid 10 Sprint ({(resumeData.activeRapid10.questionIds ?? []).length} Questions)
                   </div>
                   <div className="text-xs text-[var(--text-muted)] tabular-nums">
-                    Question {Math.min((resumeData.activeRapid10.currentIndex ?? 0) + 1, resumeData.activeRapid10.questionIds.length)} ·{' '}
+                    Question {Math.min((resumeData.activeRapid10.currentIndex ?? 0) + 1, Math.max(1, (resumeData.activeRapid10.questionIds ?? []).length))} ·{' '}
                     Score {resumeData.activeRapid10.correctCount}
                   </div>
                   <div className="h-1.5 w-full rounded-full bg-black/5 dark:bg-white/10 overflow-hidden">
@@ -414,7 +419,7 @@ export function DashboardView({
                       style={{
                         width: `${Math.round(
                           (Object.keys(resumeData.activeRapid10.outcomes ?? {}).length /
-                            Math.max(1, resumeData.activeRapid10.questionIds.length)) *
+                            Math.max(1, (resumeData.activeRapid10.questionIds ?? []).length)) *
                             100,
                         )}%`,
                       }}
@@ -557,16 +562,16 @@ export function DashboardView({
       <div className="stagger-grid grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
         <div className="clay-card-sm clay-interactive p-4 space-y-1">
           <div className="text-xs font-semibold text-[var(--text-muted)]">Total Chapters</div>
-          <div className="text-2xl font-extrabold text-[var(--accent-indigo)] tabular-nums">{chapters.length}</div>
-          <div className="text-[11px] text-[var(--text-muted)]">{concepts.length} Concepts</div>
+          <div className="text-2xl font-extrabold text-[var(--accent-indigo)] tabular-nums">{safeChapters.length}</div>
+          <div className="text-[11px] text-[var(--text-muted)]">{safeConcepts.length} Concepts</div>
         </div>
 
         <div className="clay-card-sm clay-interactive p-4 space-y-1">
           <div className="text-xs font-semibold text-[var(--text-muted)]">Mastered Concepts</div>
           <div className="text-2xl font-extrabold text-[var(--accent-teal)] tabular-nums">
-            {progress?.completedConceptIds?.length ?? 0}
+            {(progress?.completedConceptIds ?? []).length}
           </div>
-          <div className="text-[11px] text-[var(--text-muted)] tabular-nums">out of {concepts.length}</div>
+          <div className="text-[11px] text-[var(--text-muted)] tabular-nums">out of {safeConcepts.length}</div>
         </div>
 
         <div className="clay-card-sm clay-interactive p-4 space-y-1">
@@ -626,73 +631,79 @@ export function DashboardView({
               </button>
             </div>
             <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
-              {chapters.map((ch) => {
-                const solved = progress?.chapterSolvedCounts?.[ch.chapterId] ?? 0;
-                const totalReady = ch.readyPyqCount ?? 0;
-                const pct = totalReady > 0 ? Math.min(100, Math.round((solved / totalReady) * 100)) : 0;
-                const chConcepts = conceptsByChapter.get(ch.chapterId) ?? [];
-                const isExpanded = expandedChapterId === ch.chapterId;
+              {safeChapters.length === 0 ? (
+                <div className="clay-inset p-4 text-xs font-medium text-[var(--text-muted)]">
+                  No chapters loaded yet. Use Retry or Sync Offline Study Pack if offline.
+                </div>
+              ) : (
+                (safeChapters ?? []).map((ch) => {
+                  const solved = progress?.chapterSolvedCounts?.[ch.chapterId] ?? 0;
+                  const totalReady = ch.readyPyqCount ?? 0;
+                  const pct = totalReady > 0 ? Math.min(100, Math.round((solved / totalReady) * 100)) : 0;
+                  const chConcepts = asArray<ConceptItem>(conceptsByChapter.get(ch.chapterId));
+                  const isExpanded = expandedChapterId === ch.chapterId;
 
-                return (
-                  <div key={ch.chapterId} className="clay-inset p-3 space-y-2">
-                    <button
-                      type="button"
-                      onClick={() => setExpandedChapterId(isExpanded ? null : ch.chapterId)}
-                      className="w-full text-left flex items-center justify-between text-xs gap-2 min-h-[36px]"
-                    >
-                      <span className="font-bold text-[var(--text-primary)] flex items-center gap-1.5 min-w-0 truncate">
-                        {isExpanded ? (
-                          <ChevronDown className="w-3.5 h-3.5 text-[var(--deep-rose)] shrink-0" />
-                        ) : (
-                          <ChevronRight className="w-3.5 h-3.5 text-[var(--deep-rose)] shrink-0" />
-                        )}
-                        <span className="truncate">{ch.nameEn}</span>
-                        <span className="text-[11px] text-[var(--text-muted)] font-medium shrink-0">
-                          ({chConcepts.length})
+                  return (
+                    <div key={ch.chapterId} className="clay-inset p-3 space-y-2">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedChapterId(isExpanded ? null : ch.chapterId)}
+                        className="w-full text-left flex items-center justify-between text-xs gap-2 min-h-[36px]"
+                      >
+                        <span className="font-bold text-[var(--text-primary)] flex items-center gap-1.5 min-w-0 truncate">
+                          {isExpanded ? (
+                            <ChevronDown className="w-3.5 h-3.5 text-[var(--deep-rose)] shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-[var(--deep-rose)] shrink-0" />
+                          )}
+                          <span className="truncate">{ch.nameEn}</span>
+                          <span className="text-[11px] text-[var(--text-muted)] font-medium shrink-0">
+                            ({chConcepts.length})
+                          </span>
                         </span>
-                      </span>
-                      <span className="font-mono text-[var(--text-muted)] tabular-nums shrink-0">
-                        {solved} / {totalReady} ({pct}%)
-                      </span>
-                    </button>
+                        <span className="font-mono text-[var(--text-muted)] tabular-nums shrink-0">
+                          {solved} / {totalReady} ({pct}%)
+                        </span>
+                      </button>
 
-                    <div className="h-2 w-full bg-black/5 dark:bg-white/5 rounded-full overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-[#FF9FB7] to-[#D9537B] transition-[width] duration-500 ease-out"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-
-                    {isExpanded && chConcepts.length > 0 && (
-                      <div className="pt-1.5 flex flex-wrap gap-2 animate-panel-reveal">
-                        {chConcepts.map((con) => (
-                          <div
-                            key={con.conceptId}
-                            className="clay-card-sm px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)] flex items-center gap-2"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => onOpenConceptNotes(ch.chapterId, con.conceptId)}
-                              className="hover:text-[var(--deep-rose)] transition-colors text-left"
-                              title="Open Concept Notes"
-                            >
-                              {con.name}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onStartPracticeConcepts([con.conceptId])}
-                              className="clay-inset px-1.5 py-0.5 text-[10px] font-bold text-[var(--deep-rose)]"
-                              title="Practice this concept"
-                            >
-                              Practice ({con.readyPyqCount ?? 0})
-                            </button>
-                          </div>
-                        ))}
+                      <div className="h-2 w-full bg-black/5 dark:bg-white/5 rounded-full overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-[#FF9FB7] to-[#D9537B] transition-[width] duration-500 ease-out"
+                          style={{ width: `${pct}%` }}
+                        />
                       </div>
-                    )}
-                  </div>
-                );
-              })}
+
+                      {isExpanded && chConcepts.length > 0 && (
+                        <div className="pt-1.5 flex flex-wrap gap-2 animate-panel-reveal">
+                          {(chConcepts ?? []).map((con) => (
+                            <div
+                              key={con.conceptId}
+                              className="clay-card-sm px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)] flex items-center gap-2"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => onOpenConceptNotes(ch.chapterId, con.conceptId)}
+                                className="hover:text-[var(--deep-rose)] transition-colors text-left"
+                                title="Open Concept Notes"
+                              >
+                                {con.name}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onStartPracticeConcepts([con.conceptId])}
+                                className="clay-inset px-1.5 py-0.5 text-[10px] font-bold text-[var(--deep-rose)]"
+                                title="Practice this concept"
+                              >
+                                Practice ({con.readyPyqCount ?? 0})
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
 
@@ -704,17 +715,17 @@ export function DashboardView({
                 onClick={() => onNavigate('daily_log')}
                 className="text-xs font-bold text-[var(--deep-rose)] flex items-center gap-1"
               >
-                <span>Daily Log ({dailyLogs.length})</span>
+                <span>Daily Log ({(dailyLogs ?? []).length})</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
             {loading ? (
               <div className="text-sm text-[var(--text-muted)] py-4">Loading sessions...</div>
-            ) : recentSessions.length === 0 ? (
+            ) : (recentSessions ?? []).length === 0 ? (
               <div className="text-sm text-[var(--text-muted)] py-4">No study sessions recorded yet.</div>
             ) : (
               <div className="space-y-2.5">
-                {recentSessions.map((sess) => (
+                {(recentSessions ?? []).map((sess) => (
                   <div key={sess.sessionId} className="clay-inset px-4 py-3 flex items-center justify-between gap-4">
                     <div className="min-w-0">
                       <div className="text-sm font-bold text-[var(--text-primary)] truncate">{sess.title}</div>
@@ -750,11 +761,11 @@ export function DashboardView({
                 Full Analysis →
               </button>
             </div>
-            {weakConcepts.length === 0 ? (
+            {(weakConcepts ?? []).length === 0 ? (
               <p className="text-sm text-[var(--text-muted)]">No weak concepts flagged yet.</p>
             ) : (
               <div className="space-y-2.5">
-                {weakConcepts.slice(0, 5).map((w) => {
+                {(weakConcepts ?? []).slice(0, 5).map((w) => {
                   const con = conceptMap.get(w.conceptId);
                   const ch = chapterMap.get(w.chapterId);
                   return (
@@ -782,7 +793,7 @@ export function DashboardView({
               <Target className="w-4 h-4 text-[var(--accent-indigo)]" />
               <h2 className="text-base font-extrabold text-[var(--text-primary)]">Recommended Revision</h2>
             </div>
-            {recommendedConcepts.length === 0 ? (
+            {(recommendedConcepts ?? []).length === 0 ? (
               <div className="space-y-3">
                 <p className="text-sm text-[var(--text-muted)]">
                   Begin with core Arithmetic concepts to build momentum.
@@ -798,7 +809,7 @@ export function DashboardView({
               </div>
             ) : (
               <div className="space-y-2.5">
-                {recommendedConcepts.map((w) => {
+                {(recommendedConcepts ?? []).map((w) => {
                   const con = conceptMap.get(w.conceptId);
                   return (
                     <div key={w.conceptId} className="clay-inset p-3.5 flex items-center justify-between gap-3">
@@ -822,10 +833,10 @@ export function DashboardView({
                 })}
                 <button
                   type="button"
-                  onClick={() => onStartPracticeConcepts(recommendedConcepts.map((w) => w.conceptId))}
+                  onClick={() => onStartPracticeConcepts((recommendedConcepts ?? []).map((w) => w.conceptId))}
                   className="clay-btn-primary w-full py-2.5 text-xs font-bold"
                 >
-                  Practice All Recommended ({recommendedConcepts.length})
+                  Practice All Recommended ({(recommendedConcepts ?? []).length})
                 </button>
               </div>
             )}

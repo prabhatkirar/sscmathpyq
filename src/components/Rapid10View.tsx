@@ -32,6 +32,7 @@ import type {
   Rapid10Session,
   TopicItem,
 } from '../types/content';
+import { asArray } from '../utils/safeArrays';
 import { ButterflyCelebration } from './ButterflyCelebration';
 import { formatDuration } from './DashboardView';
 import { QuestionWorkbench } from './QuestionWorkbench';
@@ -62,6 +63,8 @@ export function Rapid10View({
   onStartRevisionConcepts,
 }: Rapid10ViewProps) {
   const { activeUid } = useAuth();
+  const safeChapters = useMemo(() => asArray<ChapterItem>(chapters), [chapters]);
+  const safeTopics = useMemo(() => asArray<TopicItem>(topics), [topics]);
 
   const [selectedChapterFilter, setSelectedChapterFilter] = useState<string>('');
   const [topicSearch, setTopicSearch] = useState('');
@@ -99,8 +102,8 @@ export function Rapid10View({
   }, []);
 
   const chapterMap = useMemo(
-    () => new Map(chapters.map((c) => [c.chapterId, c])),
-    [chapters],
+    () => new Map(safeChapters.map((c) => [c.chapterId, c])),
+    [safeChapters],
   );
 
   const loadedLedgerForUidRef = useRef<string | null | undefined>(undefined);
@@ -113,11 +116,11 @@ export function Rapid10View({
       needLedger ? getLedgerEntries(activeUid) : Promise.resolve(null),
     ])
       .then(([hist, bms, ledger]) => {
-        setHistory(hist);
-        setBookmarkedIds(new Set(bms.map((b) => b.canonicalId)));
+        setHistory(asArray<Rapid10Session>(hist));
+        setBookmarkedIds(new Set(asArray<{ canonicalId: string }>(bms).map((b) => b.canonicalId)));
         if (ledger) {
           loadedLedgerForUidRef.current = activeUid;
-          setCachedExcludeIds(ledger.map((l) => l.canonicalId));
+          setCachedExcludeIds(asArray<{ canonicalId: string }>(ledger).map((l) => l.canonicalId));
         }
       })
       .catch((err) => console.error('Rapid 10 history error:', err));
@@ -128,7 +131,7 @@ export function Rapid10View({
   }, [refreshHistory, completedSummary]);
 
   const inProgressRapid10 = useMemo(
-    () => history.find((h) => h.status === 'ACTIVE' && h.questionIds.length > 0) ?? null,
+    () => (history ?? []).find((h) => h.status === 'ACTIVE' && (h.questionIds ?? []).length > 0) ?? null,
     [history],
   );
 
@@ -141,26 +144,28 @@ export function Rapid10View({
       try {
         const res = await apiFetch<{ items: CanonicalQuestion[] }>('/api/content/questions/by-ids', {
           method: 'POST',
-          body: JSON.stringify({ ids: sess.questionIds }),
+          body: JSON.stringify({ ids: asArray<string>(sess.questionIds) }),
         });
-        if (res.items.length === 0) {
+        const items = asArray<CanonicalQuestion>(res?.items);
+        if (items.length === 0) {
           setError('Could not restore questions for this Rapid 10 session.');
           return;
         }
-        const firstUnanswered = res.items.findIndex((item) => !sess.outcomes?.[item.canonicalId]);
+        const firstUnanswered = items.findIndex((item) => !sess.outcomes?.[item.canonicalId]);
         const savedIdx =
           typeof sess.currentIndex === 'number'
-            ? Math.min(sess.currentIndex, Math.max(0, res.items.length - 1))
+            ? Math.min(sess.currentIndex, Math.max(0, items.length - 1))
             : firstUnanswered >= 0
               ? firstUnanswered
               : 0;
 
-        const chObj = chapters.find((c) => sess.chapterIds?.includes(c.chapterId));
-        const label = chObj?.nameEn ?? res.items[0]?.topicNameEn ?? 'Sprint';
+        const sessChapters = asArray<string>(sess.chapterIds);
+        const chObj = safeChapters.find((c) => sessChapters.includes(c.chapterId));
+        const label = chObj?.nameEn ?? items[0]?.topicNameEn ?? 'Sprint';
 
         completedSessionIdsRef.current.delete(sess.sessionId);
         setActiveSprintLabel(label);
-        setQuestions(res.items);
+        setQuestions(items);
         setSessionId(sess.sessionId);
         setCurrentIdx(savedIdx);
         setAnswers(sess.answers ?? {});
@@ -178,9 +183,9 @@ export function Rapid10View({
           sessionId: sess.sessionId,
           chapterId: chObj?.chapterId,
           title: `Rapid 10 · ${label}`,
-          subtitle: `Question ${savedIdx + 1} of ${res.items.length}`,
+          subtitle: `Question ${savedIdx + 1} of ${items.length}`,
           currentIndex: savedIdx,
-          totalCount: res.items.length,
+          totalCount: items.length,
         }).catch(() => {});
       } catch (err) {
         setError(getReadableErrorMessage(err, 'Failed to resume Rapid 10 session.'));
@@ -189,7 +194,7 @@ export function Rapid10View({
         setLoadingTargetLabel(null);
       }
     },
-    [activeUid, chapters],
+    [activeUid, safeChapters],
   );
 
   useEffect(() => {
@@ -213,7 +218,7 @@ export function Rapid10View({
     setError(null);
     setAvailabilityNote(null);
     try {
-      const excludeIds = cachedExcludeIds ?? (await getLedgerEntries(activeUid)).map((l) => l.canonicalId);
+      const excludeIds = cachedExcludeIds ?? asArray<{ canonicalId: string }>(await getLedgerEntries(activeUid)).map((l) => l.canonicalId);
 
       const res = await apiFetch<{
         allocated: CanonicalQuestion[];
@@ -231,9 +236,11 @@ export function Rapid10View({
         }),
       });
 
-      if (res.allocated.length === 0) {
+      const allocatedCandidates = asArray<CanonicalQuestion>(res?.allocated);
+      if (allocatedCandidates.length === 0) {
+        const poolCount = res?.totalMatchingPoolCount ?? 0;
         setError(
-          res.totalMatchingPoolCount === 0
+          poolCount === 0
             ? `No verified questions available in "${target.label}".`
             : `All questions in "${target.label}" have already been completed.`,
         );
@@ -241,13 +248,15 @@ export function Rapid10View({
       }
 
       const newSessionId = `r10-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const reserved = await reserveQuestionsAtomically({
-        uid: activeUid,
-        sessionId: newSessionId,
-        mode: 'RAPID10',
-        candidates: res.allocated,
-        targetCount: 10,
-      });
+      const reserved = asArray<CanonicalQuestion>(
+        await reserveQuestionsAtomically({
+          uid: activeUid,
+          sessionId: newSessionId,
+          mode: 'RAPID10',
+          candidates: allocatedCandidates,
+          targetCount: 10,
+        }),
+      );
 
       if (reserved.length === 0) {
         setError('Could not allocate questions. Please try again.');
@@ -467,7 +476,7 @@ export function Rapid10View({
   };
 
   const filteredTopics = useMemo(() => {
-    let list = topics.filter((t) => (t.readyPyqCount ?? 0) > 0);
+    let list = safeTopics.filter((t) => (t.readyPyqCount ?? 0) > 0);
     if (selectedChapterFilter) {
       list = list.filter((t) => t.chapterId === selectedChapterFilter);
     }
@@ -484,7 +493,7 @@ export function Rapid10View({
       });
     }
     return list;
-  }, [topics, selectedChapterFilter, topicSearch, chapterMap]);
+  }, [safeTopics, selectedChapterFilter, topicSearch, chapterMap]);
 
   if (completedSummary && sessionId) {
     const weakRevisionConcepts = Object.entries(completedSummary.conceptBreakdown)
@@ -613,7 +622,7 @@ export function Rapid10View({
           </div>
 
           <div className="flex flex-wrap gap-1.5">
-            {questions.map((item, idx) => {
+            {(questions ?? []).map((item, idx) => {
               const out = outcomes[item.canonicalId];
               let cls = 'clay-btn-soft';
               if (idx === currentIdx) cls = 'clay-chip-active rounded-xl';
@@ -706,7 +715,7 @@ export function Rapid10View({
               <span>Paused Rapid 10 Sprint Available</span>
             </div>
             <div className="text-sm font-bold text-[var(--text-primary)]">
-              {Object.keys(inProgressRapid10.outcomes ?? {}).length} / {inProgressRapid10.questionIds.length} Questions Answered · {formatDuration(inProgressRapid10.durationSeconds)}
+              {Object.keys(inProgressRapid10.outcomes ?? {}).length} / {(inProgressRapid10.questionIds ?? []).length} Questions Answered · {formatDuration(inProgressRapid10.durationSeconds)}
             </div>
           </div>
           <button
@@ -731,7 +740,7 @@ export function Rapid10View({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-extrabold text-[var(--text-primary)]">
-                  Topics — Click to Open Rapid 10 Instantly ({filteredTopics.length})
+                  Topics — Click to Open Rapid 10 Instantly ({(filteredTopics ?? []).length})
                 </h2>
                 <p className="text-xs text-[var(--text-muted)]">
                   No extra start button needed — click any topic card
@@ -766,8 +775,8 @@ export function Rapid10View({
                 aria-label="Filter topics by chapter"
                 className="clay-inset min-h-[44px] px-3.5 py-2 text-xs font-bold text-[var(--text-primary)] focus:outline-none"
               >
-                <option value="">All Chapters ({chapters.length})</option>
-                {chapters.map((ch) => (
+                <option value="">All Chapters ({safeChapters.length})</option>
+                {(safeChapters ?? []).map((ch) => (
                   <option key={ch.chapterId} value={ch.chapterId}>
                     {ch.nameEn} ({ch.readyPyqCount ?? 0})
                   </option>
@@ -775,13 +784,13 @@ export function Rapid10View({
               </select>
             </div>
 
-            {filteredTopics.length === 0 ? (
+            {(filteredTopics ?? []).length === 0 ? (
               <div className="clay-inset p-6 text-center text-xs font-semibold text-[var(--text-muted)]">
                 No topics matched your search.
               </div>
             ) : (
               <div className="stagger-grid grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[360px] overflow-y-auto p-1">
-                {filteredTopics.map((topic) => {
+                {(filteredTopics ?? []).map((topic) => {
                   const chName = chapterMap.get(topic.chapterId)?.nameEn ?? topic.chapterId;
                   return (
                     <button
@@ -825,39 +834,45 @@ export function Rapid10View({
             <h2 className="text-sm font-extrabold text-[var(--text-primary)]">
               Chapters — Click to Open Full Chapter Rapid 10
             </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 max-h-[340px] overflow-y-auto p-1">
-              {chapters.map((ch) => (
-                <button
-                  key={ch.chapterId}
-                  type="button"
-                  disabled={loading || (ch.readyPyqCount ?? 0) === 0}
-                  onClick={() =>
-                    void startRapid10({
-                      chapterId: ch.chapterId,
-                      label: ch.nameEn,
-                    })
-                  }
-                  className="clay-card-sm text-left min-h-[44px] px-3.5 py-3 rounded-2xl text-xs flex justify-between items-center gap-2 transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.98] text-[var(--text-primary)] disabled:opacity-40"
-                >
-                  <span className="truncate font-semibold">{ch.nameEn}</span>
-                  <span className="font-mono opacity-80 tabular-nums shrink-0">{ch.readyPyqCount ?? 0}</span>
-                </button>
-              ))}
-            </div>
+            {safeChapters.length === 0 ? (
+              <div className="clay-inset p-6 text-center text-xs font-semibold text-[var(--text-muted)]">
+                No chapters loaded yet.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 max-h-[340px] overflow-y-auto p-1">
+                {(safeChapters ?? []).map((ch) => (
+                  <button
+                    key={ch.chapterId}
+                    type="button"
+                    disabled={loading || (ch.readyPyqCount ?? 0) === 0}
+                    onClick={() =>
+                      void startRapid10({
+                        chapterId: ch.chapterId,
+                        label: ch.nameEn,
+                      })
+                    }
+                    className="clay-card-sm text-left min-h-[44px] px-3.5 py-3 rounded-2xl text-xs flex justify-between items-center gap-2 transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.98] text-[var(--text-primary)] disabled:opacity-40"
+                  >
+                    <span className="truncate font-semibold">{ch.nameEn}</span>
+                    <span className="font-mono opacity-80 tabular-nums shrink-0">{ch.readyPyqCount ?? 0}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
         <div className="lg:col-span-4 clay-card p-5 sm:p-6 space-y-4 h-fit">
           <h2 className="text-sm font-extrabold text-[var(--text-primary)]">Previous Sessions</h2>
-          {history.length === 0 ? (
+          {(history ?? []).length === 0 ? (
             <p className="text-sm text-[var(--text-muted)]">No Rapid 10 sessions completed yet.</p>
           ) : (
             <div className="space-y-2.5">
-              {history.map((h) => (
+              {(history ?? []).map((h) => (
                 <div key={h.sessionId} className="clay-inset px-4 py-3 flex items-center justify-between gap-3 text-xs">
                   <div className="min-w-0">
                     <div className="font-bold text-[var(--text-primary)]">
-                      {h.questionIds.length} Questions · {h.status === 'COMPLETED' ? 'Completed' : 'In Progress'}
+                      {(h.questionIds ?? []).length} Questions · {h.status === 'COMPLETED' ? 'Completed' : 'In Progress'}
                     </div>
                     <div className="text-[var(--text-muted)]">
                       {h.correctCount} Correct · {formatDuration(h.durationSeconds)}
